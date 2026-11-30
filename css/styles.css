@@ -386,6 +386,59 @@ select:focus-visible {
 	background: var(--bg-tertiary);
 }
 
+.more-menu-wrap {
+	position: relative;
+	display: inline-flex;
+}
+
+.overflow-menu {
+	position: absolute;
+	top: calc(100% + 4px);
+	right: 0;
+	min-width: 168px;
+	background: var(--bg-primary);
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	box-shadow: var(--shadow-md);
+	padding: 4px;
+	z-index: 600;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	animation: modalIn 0.12s ease;
+}
+
+.overflow-menu-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 7px 10px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--text-secondary);
+	font-size: 12.5px;
+	font-family: inherit;
+	text-align: left;
+	cursor: pointer;
+	transition: background var(--transition), color var(--transition);
+}
+
+.overflow-menu-item:hover {
+	background: var(--hover-bg);
+	color: var(--text-primary);
+}
+
+.overflow-menu-item.danger {
+	color: var(--danger);
+}
+
+.overflow-menu-item.danger:hover {
+	background: rgba(239, 68, 68, 0.10);
+	color: var(--danger);
+}
+
 /* ── Search ── */
 .search {
 	padding: 2px 10px 6px;

@@ -234,10 +234,6 @@
                         <span class="section-title">EXPLORER</span>
                     </div>
                     <div class="section-actions">
-                        <button class="icon-btn" onclick="resyncFromDisk()" title="Refresh / Re-sync from Disk"
-                            aria-label="Refresh from Disk">
-                            <i data-lucide="refresh-cw" size="13"></i>
-                        </button>
                         <button class="icon-btn" onclick="toggleSearchBar()" title="Search Files"
                             aria-label="Search Files">
                             <i data-lucide="search" size="13"></i>
@@ -248,13 +244,29 @@
                         <button class="icon-btn" onclick="addFolder()" title="New Folder" aria-label="New Folder">
                             <i data-lucide="folder-plus" size="13"></i>
                         </button>
-                        <button class="icon-btn" onclick="exportAll()" title="Export ZIP" aria-label="Export ZIP">
-                            <i data-lucide="download" size="13"></i>
-                        </button>
-                        <button class="icon-btn" onclick="document.getElementById('importInput').click()"
-                            title="Import ZIP" aria-label="Import ZIP">
-                            <i data-lucide="upload" size="13"></i>
-                        </button>
+                        <div class="more-menu-wrap">
+                            <button class="icon-btn" id="explorerMoreBtn" onclick="toggleExplorerMenu(event)"
+                                title="More actions" aria-label="More Explorer actions">
+                                <i data-lucide="more-horizontal" size="13"></i>
+                            </button>
+                            <div id="explorerMoreMenu" class="overflow-menu hidden">
+                                <button type="button" class="overflow-menu-item"
+                                    onclick="closeAllOverflowMenus(); resyncFromDisk();">
+                                    <i data-lucide="refresh-cw" size="13"></i>
+                                    <span>Refresh from Disk</span>
+                                </button>
+                                <button type="button" class="overflow-menu-item"
+                                    onclick="closeAllOverflowMenus(); exportAll();">
+                                    <i data-lucide="download" size="13"></i>
+                                    <span>Export ZIP</span>
+                                </button>
+                                <button type="button" class="overflow-menu-item"
+                                    onclick="closeAllOverflowMenus(); document.getElementById('importInput').click();">
+                                    <i data-lucide="upload" size="13"></i>
+                                    <span>Import ZIP</span>
+                                </button>
+                            </div>
+                        </div>
                         <input type="file" id="importInput" accept=".zip" style="display:none"
                             onchange="handleImport(event)">
                     </div>

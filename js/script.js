@@ -513,16 +513,24 @@ document.addEventListener("DOMContentLoaded", async () => {
 			card.innerHTML = `
 			<div class="ws-card-top">
 				<div class="ws-card-name">${escHtml(ws.name)}</div>
-				<div class="ws-card-actions">
-					<button type="button" class="ws-card-btn share" title="Share / Live Collaborate" aria-label="Share workspace ${escHtml(ws.name)}" onclick="event.stopPropagation(); shareWorkspaceFromCard('${ws.id}')">
-						<i data-lucide="share-2" size="14"></i>
+				<div class="ws-card-actions more-menu-wrap">
+					<button type="button" class="ws-card-btn" title="Workspace options" aria-label="Workspace options for ${escHtml(ws.name)}" onclick="event.stopPropagation(); toggleWsCardMenu(event, '${ws.id}')">
+						<i data-lucide="more-horizontal" size="15"></i>
 					</button>
-					<button type="button" class="ws-card-btn" title="Rename workspace" aria-label="Rename workspace ${escHtml(ws.name)}" onclick="event.stopPropagation(); renameWorkspace('${ws.id}')">
-						<i data-lucide="pencil" size="14"></i>
-					</button>
-					<button type="button" class="ws-card-btn danger" title="Delete workspace" aria-label="Delete workspace ${escHtml(ws.name)}" onclick="event.stopPropagation(); deleteWorkspace('${ws.id}')">
-						<i data-lucide="trash-2" size="14"></i>
-					</button>
+					<div class="overflow-menu hidden" id="wsCardMenu_${ws.id}" onclick="event.stopPropagation()">
+						<button type="button" class="overflow-menu-item" onclick="closeAllOverflowMenus(); shareWorkspaceFromCard('${ws.id}')">
+							<i data-lucide="share-2" size="13"></i>
+							<span>Share / Collaborate</span>
+						</button>
+						<button type="button" class="overflow-menu-item" onclick="closeAllOverflowMenus(); renameWorkspace('${ws.id}')">
+							<i data-lucide="pencil" size="13"></i>
+							<span>Rename</span>
+						</button>
+						<button type="button" class="overflow-menu-item danger" onclick="closeAllOverflowMenus(); deleteWorkspace('${ws.id}')">
+							<i data-lucide="trash-2" size="13"></i>
+							<span>Delete</span>
+						</button>
+					</div>
 				</div>
 			</div>
 			<div class="ws-card-footer">
@@ -571,6 +579,36 @@ document.addEventListener("DOMContentLoaded", async () => {
 			});
 		}
 	};
+
+	window.closeAllOverflowMenus = function () {
+		document.querySelectorAll(".overflow-menu").forEach(m => m.classList.add("hidden"));
+	};
+
+	window.toggleExplorerMenu = function (e) {
+		if (e) e.stopPropagation();
+		const menu = document.getElementById("explorerMoreMenu");
+		if (!menu) return;
+		const wasHidden = menu.classList.contains("hidden");
+		window.closeAllOverflowMenus();
+		if (wasHidden) menu.classList.remove("hidden");
+	};
+
+	window.toggleWsCardMenu = function (e, wsId) {
+		if (e) e.stopPropagation();
+		const menu = document.getElementById(`wsCardMenu_${wsId}`);
+		if (!menu) return;
+		const wasHidden = menu.classList.contains("hidden");
+		window.closeAllOverflowMenus();
+		if (wasHidden) menu.classList.remove("hidden");
+	};
+
+	document.addEventListener("click", () => {
+		window.closeAllOverflowMenus();
+	});
+
+	document.addEventListener("keydown", (e) => {
+		if (e.key === "Escape") window.closeAllOverflowMenus();
+	});
 
 	function escHtml(str) {
 		return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
