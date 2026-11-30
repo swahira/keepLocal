@@ -437,6 +437,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 	// WELCOME SCREEN
 	// ============================================================
 	function showWelcome() {
+		document.documentElement.classList.remove("kl-boot-editor");
 		welcomeScreen.classList.remove("hidden");
 		appShell.classList.add("hidden");
 		document.title = "KeepLocal – Workspaces";
@@ -1162,6 +1163,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 			}
 
 			// Switch views
+			document.documentElement.classList.remove("kl-boot-editor");
 			welcomeScreen.classList.add("hidden");
 			appShell.classList.remove("hidden");
 			document.title = `${ws.name} – KeepLocal`;
@@ -3372,6 +3374,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 			openTabs.push(selectedId);
 		}
 
+		const tabsBar = document.getElementById("editorTabsBar");
+		if (tabsBar) {
+			tabsBar.classList.toggle("hidden", openTabs.length === 0);
+		}
+
 		openTabs.forEach(id => {
 			const node = findNode(files, id);
 			if (!node || node.type !== "file") return;
@@ -3410,7 +3417,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 		if (files.length === 0) {
 			const em = document.createElement("div");
 			em.className = "empty-state";
-			em.innerHTML = `<i data-lucide="file-plus" size="24"></i><p>No files yet</p><small>Click File to create one</small>`;
+			em.innerHTML = `<i data-lucide="file-plus" size="22"></i><p>No files yet</p><small>Press <b>Alt+N</b> or click + to create a note</small>`;
 			fileTreeEl.appendChild(em);
 		} else {
 			renderTree(files, fileTreeEl, 0);
@@ -4270,7 +4277,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 			editorTextarea.disabled = true;
 			editorLoadedFileId = null;
 			if (editorStatusSpan) editorStatusSpan.textContent = "No file open";
-			if (cursorPosSpan) cursorPosSpan.textContent = "—";
+			if (cursorPosSpan) cursorPosSpan.textContent = "";
 		}
 
 		isInitEditor = false;

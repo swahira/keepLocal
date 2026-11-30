@@ -38,6 +38,20 @@
 </head>
 
 <body data-theme="dark">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem("keeplocal_global_theme");
+                if (t === "light" || t === "dark") document.body.setAttribute("data-theme", t);
+                var h = (window.location.hash || "").replace(/^#\/?/, "").toLowerCase();
+                var s = new URLSearchParams(window.location.search);
+                var isWsView = s.has("safe") || s.has("recovery") || (s.get("view") || "").toLowerCase() === "workspaces" || h === "workspaces";
+                if (!isWsView && (h.indexOf("workspace/") === 0 || h.indexOf("collab/") === 0 || localStorage.getItem("keeplocal_active_ws_id"))) {
+                    document.documentElement.classList.add("kl-boot-editor");
+                }
+            } catch (_) { }
+        })();
+    </script>
 
     <!-- ══════════════════════════════════════════════════════
      WELCOME / WORKSPACES SCREEN
@@ -386,10 +400,6 @@
                 <span id="wsStatusBadge" class="ws-status-badge">No folder</span>
                 <span id="collabStatusBadge" class="ws-status-badge collab-status-badge hidden">P2P Off</span>
                 <span id="cursorPos" class="status-right">Ln 1, Col 1</span>
-                <button id="statusHelpBtn" class="status-help-btn" onclick="toggleHelpModal()"
-                    title="Help & Shortcuts (? / Alt+H)">
-                    <i data-lucide="help-circle" size="11"></i> Help (?)
-                </button>
             </div>
         </div>
     </div>
@@ -433,149 +443,83 @@
             </div>
 
             <div class="help-modal-body">
-                <!-- Key Features -->
+                <!-- Overview -->
                 <div class="help-section-title">
-                    <i data-lucide="sparkles" size="14"></i>
-                    <span>Key Features</span>
+                    <span>Overview</span>
                 </div>
-                <div class="help-features-grid">
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="shield-check" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>100% Private & Local</h4>
-                            <p>No login, no cloud databases, and zero tracking. Your notes and files stay strictly on
-                                your device.</p>
+                <div class="help-overview-grid">
+                    <div class="help-overview-item">
+                        <div>
+                            <strong>100% Local &amp; Private</strong>
+                            <span>No accounts or cloud; notes stay on your device.</span>
                         </div>
                     </div>
-
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="folder-sync" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>Bi-Directional Folder Sync</h4>
-                            <p>Connect any directory on your computer via File System Access API with automated
-                                real-time background sync.</p>
+                    <div class="help-overview-item">
+                        <div>
+                            <strong>Folder Sync &amp; ZIP</strong>
+                            <span>Bi-directional local folder sync and ZIP backups.</span>
                         </div>
                     </div>
-
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="edit-3" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>Dual Editor Modes</h4>
-                            <p>Rich <b>Block Mode</b> with slash commands (<code>/</code>), task lists, code blocks,
-                                tables, and <b>Raw Markdown</b> mode with syntax highlighting.</p>
+                    <div class="help-overview-item">
+                        <div>
+                            <strong>Block &amp; Raw Modes</strong>
+                            <span>Slash commands (<code>/</code>) and raw Markdown.</span>
                         </div>
                     </div>
-
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="users" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>Live P2P Collaboration</h4>
-                            <p>Share a single note or an entire workspace directly peer-to-peer via WebRTC &amp; Yjs
-                                CRDTs—no servers or accounts.</p>
-                        </div>
-                    </div>
-
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="layout-grid" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>Workspaces & Multi-Tabs</h4>
-                            <p>Organize independent workspaces, inspect folders in the explorer, and edit across
-                                multi-tabs.</p>
-                        </div>
-                    </div>
-
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="archive" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>Offline PWA &amp; ZIP Backups</h4>
-                            <p>Works completely offline via Service Worker caching, with instant ZIP export and restore.
-                            </p>
+                    <div class="help-overview-item">
+                        <div>
+                            <strong>Live P2P Collab</strong>
+                            <span>Serverless real-time editing via WebRTC &amp; Yjs.</span>
                         </div>
                     </div>
                 </div>
 
-                <!-- Shortcuts Cheat Sheet -->
+                <!-- Shortcuts -->
                 <div class="help-section-title">
-                    <i data-lucide="keyboard" size="14"></i>
                     <span>Keyboard Shortcuts</span>
                 </div>
-                <div class="help-shortcuts-grid">
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Ctrl</kbd> / <kbd>Cmd</kbd> + <kbd>S</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Save & sync note to connected folder</div>
+                <div class="help-shortcuts-list">
+                    <div class="help-shortcut-item">
+                        <span>Save &amp; sync</span>
+                        <span class="help-shortcut-keys"><kbd>Ctrl/Cmd</kbd><kbd>S</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Alt</kbd> + <kbd>N</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Create new note in active folder</div>
+                    <div class="help-shortcut-item">
+                        <span>New note</span>
+                        <span class="help-shortcut-keys"><kbd>Alt</kbd><kbd>N</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Alt</kbd> + <kbd>W</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Close current tab / note (or middle-click)</div>
+                    <div class="help-shortcut-item">
+                        <span>Close tab</span>
+                        <span class="help-shortcut-keys"><kbd>Alt</kbd><kbd>W</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>/</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Open slash command menu in Block Editor</div>
+                    <div class="help-shortcut-item">
+                        <span>Block commands</span>
+                        <span class="help-shortcut-keys"><kbd>/</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Ctrl</kbd> / <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Toggle Light / Dark theme</div>
+                    <div class="help-shortcut-item">
+                        <span>Toggle theme</span>
+                        <span class="help-shortcut-keys"><kbd>Ctrl/Cmd</kbd><kbd>Shift</kbd><kbd>L</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Alt</kbd> + <kbd>Z</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Toggle word wrap in Raw editor</div>
+                    <div class="help-shortcut-item">
+                        <span>Word wrap (Raw)</span>
+                        <span class="help-shortcut-keys"><kbd>Alt</kbd><kbd>Z</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Indent or unindent lines in Raw editor</div>
+                    <div class="help-shortcut-item">
+                        <span>Indent / Unindent</span>
+                        <span class="help-shortcut-keys"><kbd>Tab</kbd><kbd>Shift+Tab</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Ctrl</kbd> / <kbd>Cmd</kbd> + <kbd>Wheel</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Zoom editor font size</div>
-                    </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>?</kbd> or <kbd>F1</kbd> or <kbd>Alt</kbd> + <kbd>H</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Toggle this Help modal anytime</div>
+                    <div class="help-shortcut-item">
+                        <span>Zoom font size</span>
+                        <span class="help-shortcut-keys"><kbd>Ctrl/Cmd</kbd><kbd>Wheel</kbd></span>
                     </div>
                 </div>
             </div>
 
             <div class="help-modal-footer">
                 <div class="help-footer-hint">
-                    <i data-lucide="help-circle" size="13"></i>
-                    <span>Press <kbd>?</kbd> or <kbd>Alt+H</kbd> anytime to toggle this guide</span>
+                    <span>Press <kbd>?</kbd> or <kbd>Esc</kbd> to close</span>
                 </div>
                 <button class="modal-btn primary help-got-it-btn" onclick="hideHelpModal()">
-                    Got it, let's start!
+                    Got it
                 </button>
             </div>
         </div>
@@ -638,9 +582,7 @@
                             <label class="collab-scope-card active" id="collabScopeCardNote">
                                 <input type="radio" name="collabScope" id="collabScopeNote" value="note" checked
                                     onchange="switchCollabScope('note')">
-                                <div class="collab-scope-card-icon">
-                                    <i data-lucide="file-text" size="18"></i>
-                                </div>
+
                                 <div class="collab-scope-card-content">
                                     <strong id="collabScopeNoteTitle">Share Active Note</strong>
                                     <small id="collabScopeNoteDesc">Collaborate on the open document</small>
@@ -649,9 +591,7 @@
                             <label class="collab-scope-card" id="collabScopeCardWorkspace">
                                 <input type="radio" name="collabScope" id="collabScopeWorkspace" value="workspace"
                                     onchange="switchCollabScope('workspace')">
-                                <div class="collab-scope-card-icon">
-                                    <i data-lucide="layers" size="18"></i>
-                                </div>
+
                                 <div class="collab-scope-card-content">
                                     <strong id="collabScopeWorkspaceTitle">Share Entire Workspace</strong>
                                     <small id="collabScopeWorkspaceDesc">Sync all notes &amp; folders</small>
@@ -689,11 +629,9 @@
                     <details id="collabHostAdvanced" class="collab-advanced-details">
                         <summary class="collab-advanced-summary">
                             <span class="collab-advanced-summary-left">
-                                <i data-lucide="sliders-horizontal" size="13"></i>
                                 <span>Room &amp; Security Options</span>
                             </span>
-                            <span class="collab-advanced-summary-meta" id="collabHostAdvancedSummary">BitTorrent ·
-                                Open</span>
+
                             <i data-lucide="chevron-right" size="14" class="collab-advanced-chevron"></i>
                         </summary>
                         <div class="collab-advanced-content">
@@ -742,10 +680,8 @@
                     <details id="collabJoinAdvanced" class="collab-advanced-details">
                         <summary class="collab-advanced-summary">
                             <span class="collab-advanced-summary-left">
-                                <i data-lucide="sliders-horizontal" size="13"></i>
                                 <span>Network &amp; Password Options</span>
                             </span>
-                            <span class="collab-advanced-summary-meta">Optional</span>
                             <i data-lucide="chevron-right" size="14" class="collab-advanced-chevron"></i>
                         </summary>
                         <div class="collab-advanced-content">
