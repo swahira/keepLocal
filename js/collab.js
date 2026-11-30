@@ -33,6 +33,35 @@
 		return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 	}
 
+	function showCollabNotice(title, message) {
+		if (typeof global.showAlertModal === "function") {
+			global.showAlertModal(title, message);
+		} else if (typeof alert === "function") {
+			alert(`${title}: ${message}`);
+		}
+	}
+
+	function flattenCollabNotes(nodes, prefix = "", out = []) {
+		if (!Array.isArray(nodes)) return out;
+		const imgRe = /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i;
+		for (const n of nodes) {
+			if (!n) continue;
+			if (n.type === "file") {
+				if (!n.isBinary && !imgRe.test(n.name || "")) {
+					out.push({
+						id: n.id,
+						name: n.name,
+						path: prefix ? `${prefix} / ${n.name}` : n.name
+					});
+				}
+			} else if (n.type === "folder" && Array.isArray(n.children)) {
+				const nextPrefix = prefix ? `${prefix} / ${n.name}` : n.name;
+				flattenCollabNotes(n.children, nextPrefix, out);
+			}
+		}
+		return out;
+	}
+
 	/**
 	 * Computes pixel coordinates of caret in a textarea for live cursor tracking.
 	 */
@@ -425,8 +454,11 @@
 			this._saveDebounceTimer = null;
 			this._remoteApplyCooldownTimer = null;
 			this._cursorTrackingInitialized = false;
+			this._modalEventsBound = false;
+			this._targetContextActive = false;
 
 			this._initCursorTracking();
+			this._bindModalEvents();
 		}
 
 		_loadUserMeta() {
@@ -463,6 +495,7 @@
 
 		setScope(scope) {
 			this.activeScope = (scope === "workspace") ? "workspace" : "note";
+			this._syncTargetPickerScopeUI();
 		}
 
 		getScope() {
@@ -480,16 +513,33 @@
 		/**
 		 * Start hosting a live collaboration session (Note or Entire Workspace)
 		 */
-		async startHostSession(roomId, password = "", strategy = "torrent", scope = "note") {
+		async startHostSession(roomId, password = "", strategy = "torrent", scope = "note", targetOptions = null) {
 			const isLanIp = typeof window !== "undefined" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1";
 			const isSecure = (typeof window !== "undefined" && window.isSecureContext) || (typeof crypto !== "undefined" && !!crypto?.subtle);
-			if (!isSecure && isLanIp && typeof alert === "function") {
+			if (!isSecure && isLanIp) {
 				const portStr = window.location.port ? `:${window.location.port}` : "";
-				alert(`Insecure Context Warning:\n\nWebRTC cryptographic security requires a Secure Context (localhost or HTTPS).\n\nPlease open KeepLocal at http://localhost${portStr} on this computer, or access via HTTPS.`);
+				showCollabNotice(
+					"Insecure Context Warning",
+					`WebRTC encryption requires a Secure Context (localhost or HTTPS). Please open KeepLocal at http://localhost${portStr}.`
+				);
 			}
 
 			const api = global.KeepLocalAPI;
-			if (api && typeof api.ensureActiveWorkspace === "function") {
+			if (targetOptions && targetOptions.workspaceId) {
+				if (targetOptions.workspaceId === "__new__") {
+					if (api && typeof api.createWorkspaceNamed === "function") {
+						await api.createWorkspaceNamed(targetOptions.newWorkspaceName || "Shared Workspace");
+					} else if (api && typeof api.ensureActiveWorkspace === "function") {
+						await api.ensureActiveWorkspace();
+					}
+				} else if (api && typeof api.openWorkspace === "function") {
+					const curWs = api.getActiveWorkspace ? api.getActiveWorkspace() : null;
+					const welcomeOpen = api.isWelcomeVisible ? api.isWelcomeVisible() : false;
+					if (!curWs || curWs.id !== targetOptions.workspaceId || welcomeOpen) {
+						await api.openWorkspace(targetOptions.workspaceId);
+					}
+				}
+			} else if (api && typeof api.ensureActiveWorkspace === "function") {
 				await api.ensureActiveWorkspace();
 			}
 
@@ -499,6 +549,14 @@
 			this.isHost = true;
 			this.activeStrategy = strategy;
 			this.activeScope = scope || "note";
+
+			if (this.activeScope === "note" && targetOptions) {
+				if (targetOptions.fileId && targetOptions.fileId !== "__new__" && typeof api?.openFileById === "function") {
+					await api.openFileById(targetOptions.fileId);
+				} else if (targetOptions.fileId === "__new__" && typeof api?.addFileWithContent === "function") {
+					await api.addFileWithContent(targetOptions.newNoteName || "Shared_Notes.md", "");
+				}
+			}
 
 			const collabLib = global.KeepLocalCollab;
 			this.ydoc = new collabLib.Y.Doc();
@@ -1406,12 +1464,233 @@
 		}
 
 		// ============================================================
-		// MODAL CONTROLS
+		// MODAL CONTROLS & CONTEXT-AWARE TARGET PICKER
 		// ============================================================
+
+		_bindModalEvents() {
+			if (typeof document === "undefined" || this._modalEventsBound) return;
+			this._modalEventsBound = true;
+
+			const bindOnceReady = () => {
+				const modal = document.getElementById("collabModalOverlay");
+				if (modal) {
+					modal.addEventListener("click", (e) => {
+						if (e.target === modal) {
+							this.closeModal();
+						}
+					});
+				}
+
+				document.addEventListener("keydown", (e) => {
+					const m = document.getElementById("collabModalOverlay");
+					const genericModal = document.getElementById("modalOverlay");
+					if (!m || !m.classList.contains("active")) return;
+					if (genericModal && genericModal.classList.contains("active")) return;
+					if (e.key === "Escape") {
+						e.preventDefault();
+						this.closeModal();
+					}
+				});
+
+				const wsSelect = document.getElementById("collabTargetWorkspace");
+				if (wsSelect) {
+					wsSelect.addEventListener("change", () => {
+						this._populateTargetNotes(wsSelect.value);
+					});
+				}
+
+				const noteSelect = document.getElementById("collabTargetNote");
+				if (noteSelect) {
+					noteSelect.addEventListener("change", () => {
+						this._syncTargetNewInputs();
+					});
+				}
+
+				const stratEl = document.getElementById("collabHostStrategy");
+				const passEl = document.getElementById("collabHostPassword");
+				if (stratEl) stratEl.addEventListener("change", () => this._updateAdvancedSummary());
+				if (passEl) passEl.addEventListener("input", () => this._updateAdvancedSummary());
+			};
+
+			if (document.readyState === "loading") {
+				document.addEventListener("DOMContentLoaded", bindOnceReady);
+			} else {
+				bindOnceReady();
+			}
+		}
+
+		_updateAdvancedSummary() {
+			if (typeof document === "undefined") return;
+			const summaryEl = document.getElementById("collabHostAdvancedSummary");
+			if (!summaryEl) return;
+			const strat = document.getElementById("collabHostStrategy")?.value === "nostr" ? "Nostr" : "BitTorrent";
+			const hasPass = !!(document.getElementById("collabHostPassword")?.value || "").trim();
+			summaryEl.textContent = `${strat} · ${hasPass ? "Password protected" : "Open"}`;
+		}
+
+		_syncTargetNewInputs() {
+			if (typeof document === "undefined") return;
+			const wsSelect = document.getElementById("collabTargetWorkspace");
+			const noteSelect = document.getElementById("collabTargetNote");
+			const newWsGroup = document.getElementById("collabNewWorkspaceNameGroup");
+			const newNoteGroup = document.getElementById("collabNewNoteNameGroup");
+
+			const isNewWs = wsSelect && wsSelect.value === "__new__";
+			const isNewNote = this.activeScope === "note" && noteSelect && noteSelect.value === "__new__";
+
+			if (newWsGroup) newWsGroup.classList.toggle("hidden", !isNewWs);
+			if (newNoteGroup) newNoteGroup.classList.toggle("hidden", !isNewNote);
+		}
+
+		_syncTargetPickerScopeUI() {
+			if (typeof document === "undefined") return;
+			const picker = document.getElementById("collabTargetPicker");
+			const grid = document.getElementById("collabTargetGrid");
+			const noteGroup = document.getElementById("collabNoteSelectGroup");
+			if (!picker) return;
+
+			if (!this._targetContextActive) {
+				const api = global.KeepLocalAPI;
+				const activeFile = api?.getActiveFile ? api.getActiveFile() : null;
+				if (!activeFile && this.activeScope === "note") {
+					picker.classList.remove("hidden");
+				} else {
+					picker.classList.add("hidden");
+					return;
+				}
+			} else {
+				picker.classList.remove("hidden");
+			}
+
+			const isNoteScope = this.activeScope === "note";
+			if (noteGroup) noteGroup.classList.toggle("hidden", !isNoteScope);
+			if (grid) grid.classList.toggle("single-col", !isNoteScope);
+			this._syncTargetNewInputs();
+		}
+
+		async _populateTargetNotes(wsId, preferredFileId = null) {
+			if (typeof document === "undefined") return;
+			const noteSelect = document.getElementById("collabTargetNote");
+			const hintEl = document.getElementById("collabTargetHint");
+			const hintText = document.getElementById("collabTargetHintText");
+			if (!noteSelect) return;
+
+			noteSelect.innerHTML = "";
+			const api = global.KeepLocalAPI;
+			const workspaces = (api?.getWorkspaces ? api.getWorkspaces() : []) || [];
+			const wsObj = workspaces.find(w => w.id === wsId);
+
+			if (wsId === "__new__") {
+				const opt = document.createElement("option");
+				opt.value = "__new__";
+				opt.textContent = "+ Create new note";
+				noteSelect.appendChild(opt);
+				noteSelect.value = "__new__";
+				if (hintEl && hintText) {
+					hintText.textContent = "A new workspace will be created before starting the session.";
+					hintEl.classList.remove("hidden");
+				}
+				this._syncTargetNewInputs();
+				return;
+			}
+
+			const activeWs = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
+			let wsFiles = [];
+			if (activeWs && activeWs.id === wsId && typeof api?.getFiles === "function") {
+				wsFiles = api.getFiles() || [];
+			} else if (global.KeepLocalDB && typeof global.KeepLocalDB.getFiles === "function") {
+				wsFiles = (await global.KeepLocalDB.getFiles(wsId)) || [];
+			}
+
+			const notes = flattenCollabNotes(wsFiles);
+			for (const n of notes) {
+				const opt = document.createElement("option");
+				opt.value = n.id;
+				opt.textContent = n.path;
+				noteSelect.appendChild(opt);
+			}
+
+			const newOpt = document.createElement("option");
+			newOpt.value = "__new__";
+			newOpt.textContent = "+ Create new note…";
+			noteSelect.appendChild(newOpt);
+
+			if (preferredFileId && notes.some(n => n.id === preferredFileId)) {
+				noteSelect.value = preferredFileId;
+			} else if (notes.length > 0) {
+				noteSelect.value = notes[0].id;
+			} else {
+				noteSelect.value = "__new__";
+			}
+
+			if (hintEl && hintText) {
+				if (notes.length === 0 && wsObj?.folderName) {
+					hintText.textContent = `Folder "${wsObj.folderName}" notes load on open, or create a new shared note now.`;
+					hintEl.classList.remove("hidden");
+				} else if (notes.length === 0 && this.activeScope === "note") {
+					hintText.textContent = `"${wsObj?.name || "This workspace"}" has no notes yet — a new note will be created.`;
+					hintEl.classList.remove("hidden");
+				} else {
+					hintEl.classList.add("hidden");
+				}
+			}
+
+			this._syncTargetNewInputs();
+		}
+
+		async _populateTargetPicker(preset = {}) {
+			if (typeof document === "undefined") return;
+			const wsSelect = document.getElementById("collabTargetWorkspace");
+			const newWsInput = document.getElementById("collabNewWorkspaceName");
+			const newNoteInput = document.getElementById("collabNewNoteName");
+			if (!wsSelect) return;
+
+			const api = global.KeepLocalAPI;
+			let workspaces = api?.getWorkspaces ? api.getWorkspaces() : null;
+			if ((!workspaces || workspaces.length === 0) && global.KeepLocalDB?.getWorkspaces) {
+				workspaces = await global.KeepLocalDB.getWorkspaces();
+			}
+			const sorted = [...(workspaces || [])].sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0));
+
+			wsSelect.innerHTML = "";
+			for (const ws of sorted) {
+				const opt = document.createElement("option");
+				opt.value = ws.id;
+				const count = ws.fileCount || 0;
+				const suffix = ws.folderName ? " · Folder" : "";
+				opt.textContent = `${ws.name} (${count} file${count === 1 ? "" : "s"}${suffix})`;
+				wsSelect.appendChild(opt);
+			}
+
+			const newWsOpt = document.createElement("option");
+			newWsOpt.value = "__new__";
+			newWsOpt.textContent = "+ Create new workspace…";
+			wsSelect.appendChild(newWsOpt);
+
+			const activeWs = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
+			const activeFile = api?.getActiveFile ? api.getActiveFile() : null;
+
+			let chosenWsId = "__new__";
+			if (preset.workspaceId && sorted.some(w => w.id === preset.workspaceId)) {
+				chosenWsId = preset.workspaceId;
+			} else if (activeWs && sorted.some(w => w.id === activeWs.id)) {
+				chosenWsId = activeWs.id;
+			} else if (sorted.length > 0) {
+				chosenWsId = sorted[0].id;
+			}
+
+			wsSelect.value = chosenWsId;
+			if (newWsInput && !newWsInput.value) newWsInput.value = "Shared Workspace";
+			if (newNoteInput && !newNoteInput.value) newNoteInput.value = "Shared_Notes.md";
+
+			await this._populateTargetNotes(chosenWsId, activeFile?.id || null);
+			this._syncTargetPickerScopeUI();
+		}
 
 		openModal(preset = {}) {
 			const modal = document.getElementById("collabModalOverlay");
 			if (!modal) return;
+			this._bindModalEvents();
 
 			const insecureBanner = document.getElementById("collabInsecureBanner");
 			const localhostLink = document.getElementById("collabLocalhostLink");
@@ -1430,6 +1709,7 @@
 
 			const hostTab = document.getElementById("collabTabHost");
 			const joinTab = document.getElementById("collabTabJoin");
+			const identityBar = document.getElementById("collabIdentityBar");
 			const hostSection = document.getElementById("collabHostSection");
 			const joinSection = document.getElementById("collabJoinSection");
 			const activeSection = document.getElementById("collabActiveSection");
@@ -1439,18 +1719,33 @@
 			const joinPassInput = document.getElementById("collabJoinPassword");
 			const nameInput = document.getElementById("collabUserNameInput");
 
-			// Update scope description labels dynamically
+			// Update scope card copy contextually (Welcome screen vs active Editor)
 			const api = global.KeepLocalAPI;
-			const activeFile = api?.getActiveFile();
+			const activeFile = api?.getActiveFile ? api.getActiveFile() : null;
 			const activeWs = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
+			const isWelcomeVisible = api?.isWelcomeVisible ? api.isWelcomeVisible() : false;
+			const isWelcomeContext = !!(isWelcomeVisible || !activeWs || preset.workspaceId);
+			this._targetContextActive = isWelcomeContext;
+
+			const noteTitleEl = document.getElementById("collabScopeNoteTitle");
 			const noteDesc = document.getElementById("collabScopeNoteDesc");
+			const wsTitleEl = document.getElementById("collabScopeWorkspaceTitle");
 			const wsDesc = document.getElementById("collabScopeWorkspaceDesc");
 
-			if (noteDesc) {
-				noteDesc.textContent = activeFile ? `Collaborate on: ${activeFile.name}` : "Collaborate on open document";
-			}
-			if (wsDesc) {
-				wsDesc.textContent = activeWs ? `Sync all notes in "${activeWs.name}"` : "Sync all notes & folders";
+			if (isWelcomeContext) {
+				if (noteTitleEl) noteTitleEl.textContent = "Share a Note";
+				if (noteDesc) noteDesc.textContent = "Pick an existing note or create a new one";
+				if (wsTitleEl) wsTitleEl.textContent = "Share a Workspace";
+				if (wsDesc) wsDesc.textContent = "Choose a workspace to sync all notes";
+			} else {
+				if (noteTitleEl) noteTitleEl.textContent = "Share Active Note";
+				if (noteDesc) {
+					noteDesc.textContent = activeFile ? `Collaborate on: ${activeFile.name}` : "Pick or create a note in this workspace";
+				}
+				if (wsTitleEl) wsTitleEl.textContent = "Share Entire Workspace";
+				if (wsDesc) {
+					wsDesc.textContent = activeWs ? `Sync all notes in "${activeWs.name}"` : "Sync all notes & folders";
+				}
 			}
 
 			if (nameInput) nameInput.value = this.userMeta.name;
@@ -1459,6 +1754,7 @@
 				// Show Active Session details
 				if (hostTab) hostTab.classList.add("hidden");
 				if (joinTab) joinTab.classList.add("hidden");
+				if (identityBar) identityBar.classList.add("hidden");
 				if (hostSection) hostSection.classList.add("hidden");
 				if (joinSection) joinSection.classList.add("hidden");
 				if (activeSection) activeSection.classList.remove("hidden");
@@ -1469,7 +1765,20 @@
 			} else {
 				if (hostTab) hostTab.classList.remove("hidden");
 				if (joinTab) joinTab.classList.remove("hidden");
+				if (identityBar) identityBar.classList.remove("hidden");
 				if (activeSection) activeSection.classList.add("hidden");
+
+				const desiredScope = preset.scope || (isWelcomeContext && preset.workspaceId ? "workspace" : this.activeScope || "note");
+				if (typeof global.switchCollabScope === "function") {
+					global.switchCollabScope(desiredScope);
+				} else {
+					this.setScope(desiredScope);
+				}
+
+				const randomSlug = "room-" + Math.random().toString(36).slice(2, 8);
+				if (hostRoomInput && !hostRoomInput.value.trim()) {
+					hostRoomInput.value = randomSlug;
+				}
 
 				if (preset.initialRoomId || preset.tab === "join") {
 					// Switch to join tab
@@ -1480,15 +1789,16 @@
 					if (joinRoomInput && preset.initialRoomId) joinRoomInput.value = preset.initialRoomId;
 					if (joinPassInput && preset.initialPassword) joinPassInput.value = preset.initialPassword;
 				} else {
-					// Switch to host tab by default with generated room ID
+					// Switch to host tab with generated room ID
 					if (hostTab) hostTab.classList.add("active");
 					if (joinTab) joinTab.classList.remove("active");
 					if (hostSection) hostSection.classList.remove("hidden");
 					if (joinSection) joinSection.classList.add("hidden");
-
-					const randomSlug = "room-" + Math.random().toString(36).slice(2, 8);
 					if (hostRoomInput) hostRoomInput.value = randomSlug;
 				}
+
+				this._populateTargetPicker(preset);
+				this._updateAdvancedSummary();
 			}
 
 			modal.classList.add("active");
@@ -1516,6 +1826,10 @@
 			if (joinTab) joinTab.classList.remove("active");
 			if (hostSection) hostSection.classList.remove("hidden");
 			if (joinSection) joinSection.classList.add("hidden");
+			const hostRoomInput = document.getElementById("collabHostRoomId");
+			if (hostRoomInput && !hostRoomInput.value.trim()) {
+				hostRoomInput.value = "room-" + Math.random().toString(36).slice(2, 8);
+			}
 		} else {
 			if (hostTab) hostTab.classList.remove("active");
 			if (joinTab) joinTab.classList.add("active");
@@ -1546,7 +1860,22 @@
 		const strategy = stratInput?.value || "torrent";
 		const scope = global.KeepLocalCollabManager.getScope() || "note";
 
-		const success = await global.KeepLocalCollabManager.startHostSession(roomId, password, strategy, scope);
+		const targetPicker = document.getElementById("collabTargetPicker");
+		let targetOptions = null;
+		if (targetPicker && !targetPicker.classList.contains("hidden")) {
+			const wsSelect = document.getElementById("collabTargetWorkspace");
+			const noteSelect = document.getElementById("collabTargetNote");
+			const newWsInput = document.getElementById("collabNewWorkspaceName");
+			const newNoteInput = document.getElementById("collabNewNoteName");
+			targetOptions = {
+				workspaceId: wsSelect?.value || null,
+				newWorkspaceName: newWsInput?.value.trim() || "Shared Workspace",
+				fileId: noteSelect?.value || null,
+				newNoteName: newNoteInput?.value.trim() || "Shared_Notes.md"
+			};
+		}
+
+		const success = await global.KeepLocalCollabManager.startHostSession(roomId, password, strategy, scope, targetOptions);
 		if (success) {
 			const api = global.KeepLocalAPI;
 			const ws = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
@@ -1560,11 +1889,13 @@
 			// Switch view to active
 			const hostTab = document.getElementById("collabTabHost");
 			const joinTab = document.getElementById("collabTabJoin");
+			const identityBar = document.getElementById("collabIdentityBar");
 			const hostSection = document.getElementById("collabHostSection");
 			const joinSection = document.getElementById("collabJoinSection");
 			const activeSection = document.getElementById("collabActiveSection");
 			if (hostTab) hostTab.classList.add("hidden");
 			if (joinTab) joinTab.classList.add("hidden");
+			if (identityBar) identityBar.classList.add("hidden");
 			if (hostSection) hostSection.classList.add("hidden");
 			if (joinSection) joinSection.classList.add("hidden");
 			if (activeSection) activeSection.classList.remove("hidden");
@@ -1587,7 +1918,7 @@
 
 		let raw = roomInput?.value.trim() || "";
 		if (!raw) {
-			alert("Please enter a Room ID or paste an invite link.");
+			showCollabNotice("Missing Room Code", "Please enter a Room ID or paste an invite link.");
 			return;
 		}
 
@@ -1673,10 +2004,10 @@
 				if (success) {
 					showSuccess();
 				} else {
-					prompt("Copy link:", linkInput.value);
+					showCollabNotice("Copy Invite Link", linkInput.value);
 				}
 			} catch (_) {
-				prompt("Copy link:", linkInput.value);
+				showCollabNotice("Copy Invite Link", linkInput.value);
 			}
 		}
 	};

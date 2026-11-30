@@ -14,7 +14,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 	let files = [];    // files for active workspace
 	let selectedId = null;
 	let theme = "dark";
-	let fontSize = 13;
+	let fontSize = 14;
 	let searchQuery = "";
 	let wsCardSearchQuery = "";
 	let importIdCounter = 0;
@@ -369,7 +369,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 				theme = globalTheme || c.theme || "dark";
 				fontSize = Number.isFinite(Number(c.fontSize))
 					? Number(c.fontSize)
-					: 13;
+					: 14;
 				selectedId = c.selectedId || null;
 				editorMode = c.editorMode || (typeof localStorage !== "undefined" && localStorage.getItem("keeplocal_editor_mode")) || "block";
 				openTabs = Array.isArray(c.openTabs) ? c.openTabs : [];
@@ -495,45 +495,81 @@ document.addEventListener("DOMContentLoaded", async () => {
 			const card = document.createElement("div");
 			card.className = "ws-card" + (ws.isCollab ? " collab-shared" : "");
 			card.setAttribute("data-wsid", ws.id);
+			card.setAttribute("tabindex", "0");
+			card.setAttribute("role", "button");
+			card.setAttribute("aria-label", `Open workspace ${ws.name}`);
 
 			const relTime = timeAgo(ws.lastOpenedAt || ws.createdAt);
 			let folderBadge = "";
 			if (ws.isCollab) {
-				folderBadge = `<span class="ws-card-badge collab-badge-tag"><i data-lucide="users" size="10"></i>Shared with Me</span>`;
+				folderBadge = `<span class="ws-card-badge collab-badge-tag"><i data-lucide="users" size="11"></i>Shared with Me</span>`;
 			} else if (ws.folderName) {
-				folderBadge = `<span class="ws-card-badge folder-badge"><i data-lucide="folder" size="10"></i>${escHtml(ws.folderName)}</span>`;
+				folderBadge = `<span class="ws-card-badge folder-badge"><i data-lucide="folder" size="11"></i>${escHtml(ws.folderName)}</span>`;
 			} else {
-				folderBadge = `<span class="ws-card-badge local-badge"><i data-lucide="hard-drive" size="10"></i>Local</span>`;
+				folderBadge = `<span class="ws-card-badge local-badge"><i data-lucide="hard-drive" size="11"></i>Local</span>`;
 			}
 
 			card.innerHTML = `
-			<div class="ws-card-icon">
-				<i data-lucide="${ws.isCollab ? 'users' : (ws.folderName ? 'folder-open' : 'layers')}" size="22"></i>
-			</div>
-			<div class="ws-card-body">
+			<div class="ws-card-top">
 				<div class="ws-card-name">${escHtml(ws.name)}</div>
-				<div class="ws-card-meta">
-					${folderBadge}
-					<span class="ws-card-files">${ws.fileCount || 0} file${ws.fileCount !== 1 ? 's' : ''}</span>
-					<span class="ws-card-time">${relTime}</span>
+				<div class="ws-card-actions">
+					<button type="button" class="ws-card-btn share" title="Share / Live Collaborate" aria-label="Share workspace ${escHtml(ws.name)}" onclick="event.stopPropagation(); shareWorkspaceFromCard('${ws.id}')">
+						<i data-lucide="share-2" size="14"></i>
+					</button>
+					<button type="button" class="ws-card-btn" title="Rename workspace" aria-label="Rename workspace ${escHtml(ws.name)}" onclick="event.stopPropagation(); renameWorkspace('${ws.id}')">
+						<i data-lucide="pencil" size="14"></i>
+					</button>
+					<button type="button" class="ws-card-btn danger" title="Delete workspace" aria-label="Delete workspace ${escHtml(ws.name)}" onclick="event.stopPropagation(); deleteWorkspace('${ws.id}')">
+						<i data-lucide="trash-2" size="14"></i>
+					</button>
 				</div>
 			</div>
-			<div class="ws-card-actions">
-				<button class="ws-card-btn" title="Rename" onclick="event.stopPropagation(); renameWorkspace('${ws.id}')">
-					<i data-lucide="pencil" size="13"></i>
-				</button>
-				<button class="ws-card-btn danger" title="Delete workspace" onclick="event.stopPropagation(); deleteWorkspace('${ws.id}')">
-					<i data-lucide="trash-2" size="13"></i>
-				</button>
+			<div class="ws-card-footer">
+				${folderBadge}
+				<span class="ws-card-stats">${ws.fileCount || 0} file${ws.fileCount !== 1 ? 's' : ''} · ${relTime}</span>
 			</div>
 		`;
 
 			card.addEventListener("click", () => openWorkspace(ws.id));
+			card.addEventListener("keydown", (e) => {
+				if (e.target.closest(".ws-card-btn")) return;
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					openWorkspace(ws.id);
+				}
+			});
 			workspacesList.appendChild(card);
+		}
+
+		if (!wsCardSearchQuery) {
+			const createHint = document.createElement("button");
+			createHint.type = "button";
+			createHint.className = "ws-card-create-hint";
+			createHint.innerHTML = `
+				<div class="ws-card-create-icon">
+					<i data-lucide="plus" size="20"></i>
+				</div>
+				<div class="ws-card-create-text">
+					<strong>Create Workspace</strong>
+					<small>Start a new local notebook space</small>
+				</div>
+			`;
+			createHint.addEventListener("click", () => createNewWorkspace());
+			workspacesList.appendChild(createHint);
 		}
 
 		if (window.lucide) window.lucide.createIcons();
 	}
+
+	window.shareWorkspaceFromCard = function (wsId) {
+		if (window.KeepLocalCollabManager) {
+			window.KeepLocalCollabManager.openModal({
+				tab: "host",
+				workspaceId: wsId,
+				scope: "workspace"
+			});
+		}
+	};
 
 	function escHtml(str) {
 		return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -619,6 +655,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 			const item = document.createElement("div");
 			const isActive = ws.id === activeWsId;
 			item.className = `ws-dropdown-item${isActive ? " active" : ""}`;
+			item.setAttribute("tabindex", "0");
+			item.setAttribute("role", "button");
 
 			item.innerHTML = `
 				<i data-lucide="${ws.folderName ? 'folder' : 'layers'}" size="14" class="ws-item-icon"></i>
@@ -631,6 +669,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 				hideWsDropdown();
 				if (!isActive) {
 					await openWorkspace(ws.id);
+				}
+			};
+			item.onkeydown = async (e) => {
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					item.click();
 				}
 			};
 
@@ -1223,15 +1267,19 @@ document.addEventListener("DOMContentLoaded", async () => {
 		}
 
 		const themeButton = document.getElementById("themeToggle");
-
-		if (themeButton) {
-			themeButton.innerHTML = `
-            <i data-lucide="${theme === "dark" ? "sun" : "moon"}" size="15"></i>
+		const welcomeThemeButton = document.getElementById("welcomeThemeToggle");
+		const themeIconHtml = `
+            <i data-lucide="${theme === "dark" ? "sun" : "moon"}" size="16"></i>
         `;
 
-			if (window.lucide) {
-				window.lucide.createIcons();
-			}
+		if (themeButton) {
+			themeButton.innerHTML = themeIconHtml;
+		}
+		if (welcomeThemeButton) {
+			welcomeThemeButton.innerHTML = themeIconHtml;
+		}
+		if ((themeButton || welcomeThemeButton) && window.lucide) {
+			window.lucide.createIcons();
 		}
 
 		// ============================================
@@ -1250,24 +1298,17 @@ document.addEventListener("DOMContentLoaded", async () => {
 		}
 
 		// Line numbers
-		// if (lineNumbersEl) {
-		// 	lineNumbersEl.style.fontSize = `${fontSize}px`;
-		// }
-
-		// Line numbers
 		if (lineNumbersEl) {
 			const lineHeight = fontSize * 1.5385;
+			const lnFontSize = Math.max(11, fontSize - 1);
 
-			// Number itself stays small
-			lineNumbersEl.style.fontSize = "13px";
-
-			// But each number occupies one full editor line
+			lineNumbersEl.style.fontSize = `${lnFontSize}px`;
 			lineNumbersEl.style.lineHeight = `${lineHeight}px`;
 
 			lineNumbersEl.querySelectorAll("div").forEach((line) => {
 				line.style.height = `${lineHeight}px`;
 				line.style.lineHeight = `${lineHeight}px`;
-				line.style.fontSize = "13px";
+				line.style.fontSize = `${lnFontSize}px`;
 			});
 		}
 		// Code highlighting
@@ -1393,7 +1434,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 					wsStatusBadge.title = `Synced with folder "${workspaceHandle.name}"`;
 					wsStatusBadge.onclick = null;
 				} else {
-					wsStatusBadge.textContent = `⚠️ Re-authorize "${workspaceHandle.name}"`;
+					wsStatusBadge.textContent = `Authorize "${workspaceHandle.name}"`;
 					wsStatusBadge.className = "ws-status-badge needs-permission";
 					wsStatusBadge.title = `Click to re-authorize disk sync with "${workspaceHandle.name}"`;
 					wsStatusBadge.onclick = () => requestReauthorization();
@@ -1474,7 +1515,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 			if (browserSupportMsg) {
 				browserSupportMsg.classList.remove("hidden");
 				if (!isSecure) {
-					browserSupportMsg.innerHTML = `⚠ Folder sync requires a Secure Context. Access via <a href="http://localhost:${window.location.port || 8000}" style="color:var(--accent-color);text-decoration:underline;">localhost</a>.`;
+					browserSupportMsg.innerHTML = `<i data-lucide="alert-triangle" size="12"></i><span>Folder sync requires a Secure Context. Access via <a href="http://localhost:${window.location.port || 8000}" style="color:var(--accent-color);text-decoration:underline;">localhost</a>.</span>`;
+					if (window.lucide) window.lucide.createIcons();
 				}
 			}
 		}
@@ -3395,6 +3437,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 			const el = document.createElement("div");
 			el.className = "file-item" + (node.id === selectedId ? " active" : "");
 			el.setAttribute("data-id", node.id);
+			el.setAttribute("tabindex", "0");
+			el.setAttribute("role", "treeitem");
 			el.draggable = true;
 			el.style.paddingLeft = (10 + depth * 14) + "px";
 
@@ -3446,6 +3490,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 					}
 				} else {
 					await openTab(node.id);
+				}
+			};
+			el.onkeydown = (e) => {
+				if (e.target !== el) return;
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					el.click();
 				}
 			};
 
@@ -4548,21 +4599,23 @@ document.addEventListener("DOMContentLoaded", async () => {
 		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
 			e.preventDefault();
 			if (!activeWsId) return;
+			await autoSaveCurrentFile();
+			persistCurrent();
 			if (workspaceHandle) {
-				await autoSaveCurrentFile();
-				persistCurrent();
 				if (!fsPermissionGranted) {
 					await requestReauthorization();
 				} else {
 					await syncWorkspace(true);
-					const prev = wsStatusBadge.textContent;
 					wsStatusBadge.textContent = "Saved ✓";
 					setTimeout(() => {
 						if (workspaceHandle && fsPermissionGranted) wsStatusBadge.textContent = workspaceHandle.name;
 					}, 1500);
 				}
-			} else {
-				saveWorkspace();
+			} else if (wsStatusBadge) {
+				wsStatusBadge.textContent = "Saved locally ✓";
+				setTimeout(() => {
+					if (!workspaceHandle && wsStatusBadge) wsStatusBadge.textContent = "No folder";
+				}, 1500);
 			}
 		}
 		// New note shortcut: Alt+N (or Option+N) / Ctrl+N / Cmd+N
@@ -4745,7 +4798,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 	// Apply last saved theme
 	const globalTheme = localStorage.getItem("keeplocal_global_theme") || "dark";
 	theme = globalTheme;
-	document.body.setAttribute("data-theme", theme);
+	applyConfig();
 
 	// Parse initial route (supports #/workspaces, ?view=workspaces, ?safe=1, /workspaces, #/workspace/:id)
 	function getInitialRoute() {
@@ -4914,7 +4967,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 			welcomeScreen.classList.add("hidden");
 			appShell.classList.remove("hidden");
 
-			let finalName = name || "untitled.md";
+			let finalName = (name || "untitled.md").trim() || "untitled.md";
+			if (!finalName.includes(".")) finalName += ".md";
 			let c = 1;
 			while (nameExistsInArray(files, finalName)) {
 				finalName = finalName.replace(/\.md$/i, "") + `-${c++}.md`;
@@ -4931,6 +4985,23 @@ document.addEventListener("DOMContentLoaded", async () => {
 			syncWorkspace();
 			return nf;
 		},
+		createWorkspaceNamed: async (name = "Shared Workspace") => {
+			const base = (name || "Shared Workspace").trim() || "Shared Workspace";
+			const uniqueName = wsNameExists(base) ? uniqueWsName(base) : base;
+			const ws = {
+				id: uid("ws"),
+				name: uniqueName,
+				createdAt: Date.now(),
+				lastOpenedAt: Date.now(),
+				folderName: null,
+				fileCount: 0
+			};
+			workspaces.push(ws);
+			saveWorkspaceMeta();
+			await openWorkspace(ws.id);
+			return ws;
+		},
+		isWelcomeVisible: () => !!(welcomeScreen && !welcomeScreen.classList.contains("hidden")),
 		getWorkspaces: () => workspaces,
 		getActiveWorkspace: () => workspaces.find(w => w.id === activeWsId) || null,
 		openWorkspace: async (id) => openWorkspace(id),
