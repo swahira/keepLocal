@@ -297,6 +297,24 @@ const brBlocks = [
 assert.strictEqual(KeepLocalMarkdown.blocksToText({ blocks: brBlocks }), "Text 1\n\n\nText 2");
 console.log("✓ tight image and roundtrip idempotency tests passed");
 
+// Spaces, leading newlines, empty-only newlines, and tight newlines roundtrip
+const userSpacesLine = "sfdfs sfds sdf sdf sdffffffffff       dsf     sdfds     dsfdsfds";
+assert.strictEqual(
+	KeepLocalMarkdown.blocksToText({ blocks: KeepLocalMarkdown.textToBlocks(userSpacesLine) }),
+	userSpacesLine,
+	"Consecutive spaces must be preserved verbatim across textToBlocks/blocksToText"
+);
+assert.strictEqual(
+	KeepLocalMarkdown.h2md("foo&nbsp;\u00a0bar"),
+	"foo  bar",
+	"Both &nbsp; and U+00A0 must normalize cleanly to spaces"
+);
+for (const nlSample of ["\n", "\n\n\n", "\nhello", "\n\nhello", "\n\n\nhello", "   ", "   lead\nmid     gap   \ntrail   ", "a\n\nb\nc"]) {
+	const rt = KeepLocalMarkdown.blocksToText({ blocks: KeepLocalMarkdown.textToBlocks(nlSample) });
+	assert.strictEqual(rt, nlSample, `Expected exact whitespace/newline roundtrip for ${JSON.stringify(nlSample)}`);
+}
+console.log("✓ spaces, leading/empty newlines, and tight roundtrip tests passed");
+
 // 9. isImageFile tests
 assert.strictEqual(KeepLocalMarkdown.isImageFile("photo.webp"), true);
 assert.strictEqual(KeepLocalMarkdown.isImageFile("image.PNG"), true);

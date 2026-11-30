@@ -1393,10 +1393,23 @@ select:focus-visible {
 	max-width: 100% !important;
 }
 
+.editorjs-wrapper .ce-paragraph,
+.editorjs-wrapper .ce-header,
+.editorjs-wrapper .ce-block [contenteditable="true"],
+.editorjs-wrapper .cdx-block [contenteditable="true"] {
+	white-space: pre-wrap;
+	tab-size: 4;
+}
+
 .ce-paragraph {
 	font-size: var(--editor-font-size) !important;
 	line-height: var(--editor-line-height);
 	color: var(--text-primary);
+}
+
+.editorjs-wrapper .ce-block[data-tight="1"] .ce-paragraph {
+	padding-top: 0.1em;
+	padding-bottom: 0.1em;
 }
 
 /* Editor.js blocks follow the selected editor font size */
@@ -3350,6 +3363,28 @@ select:focus-visible {
 	gap: 6px;
 }
 
+.collab-identity-bar.hidden {
+	display: none;
+}
+
+.collab-identity-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.collab-identity-hint {
+	font-size: 11px;
+	color: var(--text-muted);
+	transition: color var(--transition);
+}
+
+.collab-identity-hint.is-saved {
+	color: var(--accent-color);
+	font-weight: 500;
+}
+
 .collab-target-picker {
 	background: var(--bg-secondary);
 	border: 1px solid var(--border-color);
@@ -3493,7 +3528,7 @@ select:focus-visible {
 }
 
 .collab-modal-section {
-	padding: 20px 22px;
+	padding: 14px 22px 20px;
 	display: flex;
 	flex-direction: column;
 	gap: 14px;
@@ -3613,6 +3648,86 @@ select:focus-visible {
 	background: var(--active-bg);
 	color: var(--accent-color);
 	text-transform: uppercase;
+	flex-shrink: 0;
+}
+
+.collab-peer-file {
+	max-width: 145px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11px;
+	font-family: var(--font-mono);
+	padding: 2px 7px;
+	border-radius: 5px;
+	border: 1px solid var(--border-color);
+	background: var(--bg-secondary);
+	color: var(--text-secondary);
+	flex-shrink: 0;
+}
+
+.collab-peer-file.is-editing {
+	border-color: var(--accent-border);
+	background: var(--active-bg);
+	color: var(--accent-color);
+}
+
+button.collab-peer-file.is-clickable {
+	cursor: pointer;
+	transition: border-color var(--transition), background var(--transition), color var(--transition);
+}
+
+button.collab-peer-file.is-clickable:hover {
+	border-color: var(--accent-color);
+	background: var(--active-bg);
+	color: var(--text-primary);
+}
+
+/* Inline Peer Location Dots in Explorer & Tabs */
+.collab-inline-peers {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	flex-shrink: 0;
+	margin-left: auto;
+	padding-left: 4px;
+}
+
+.collab-inline-peers.hidden {
+	display: none;
+}
+
+.tab-item .collab-inline-peers {
+	margin-left: 2px;
+	padding-left: 0;
+}
+
+.collab-inline-dot {
+	width: 15px;
+	height: 15px;
+	border-radius: 50%;
+	color: #ffffff;
+	font-size: 9px;
+	font-weight: 700;
+	line-height: 15px;
+	text-align: center;
+	user-select: none;
+	flex-shrink: 0;
+	box-shadow: 0 0 0 1px var(--bg-primary);
+}
+
+.collab-inline-dot.is-editing {
+	box-shadow: 0 0 0 1.5px var(--bg-primary), 0 0 0 3px var(--accent-color);
+}
+
+.collab-inline-more {
+	font-size: 9.5px;
+	font-weight: 600;
+	color: var(--text-secondary);
+	background: var(--bg-tertiary);
+	border-radius: 8px;
+	padding: 0 4px;
+	line-height: 15px;
 }
 
 .collab-insecure-banner {
@@ -3852,4 +3967,25 @@ select:focus-visible {
 .ws-card.collab-shared:hover {
 	border-color: var(--accent-color);
 	box-shadow: 0 4px 16px rgba(16, 185, 129, 0.12);
+}
+
+.shared-workspaces-section {
+	margin-top: 28px;
+	padding-top: 20px;
+	border-top: 1px solid var(--border-subtle);
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+
+.shared-workspaces-header {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.shared-workspaces-header h3 {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--text-primary);
 }

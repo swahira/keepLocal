@@ -253,6 +253,7 @@
 			this.onPeersChange = options.onPeersChange || null;
 			this.onStatusChange = options.onStatusChange || null;
 			this.onSyncComplete = options.onSyncComplete || null;
+			this.getAwarenessExtra = options.getAwarenessExtra || null;
 
 			this._initRoom();
 		}
@@ -364,12 +365,19 @@
 			// Handle incoming awareness (presence & live cursors)
 			awarenessAction.on((data, peerId) => {
 				if (this.isDestroyed || !data) return;
+				const prev = this.peers.get(peerId);
+				const resolvedActiveFile = data.activeFile !== undefined
+					? data.activeFile
+					: (data.cursor?.fileId
+						? { id: data.cursor.fileId, name: data.cursor.fileName || "" }
+						: (prev?.activeFile || null));
 				this.peers.set(peerId, {
 					peerId,
-					name: data.name || "Peer",
-					color: data.color || PEER_COLORS[0],
-					cursor: data.cursor || null,
-					isHost: !!data.isHost,
+					name: data.name || prev?.name || "Peer",
+					color: data.color || prev?.color || PEER_COLORS[0],
+					cursor: data.cursor !== undefined ? data.cursor : (prev?.cursor || null),
+					activeFile: resolvedActiveFile,
+					isHost: data.isHost !== undefined ? !!data.isHost : !!prev?.isHost,
 					lastSeen: Date.now()
 				});
 				if (this.onPeersChange) this.onPeersChange(this.getPeersList());
@@ -389,10 +397,12 @@
 
 		broadcastAwareness(extra = {}) {
 			if (this.isDestroyed || !this._sendAwareness) return;
+			const baseExtra = (typeof this.getAwarenessExtra === "function") ? (this.getAwarenessExtra() || {}) : {};
 			const payload = {
 				name: this.userMeta.name,
 				color: this.userMeta.color,
 				isHost: !!this.userMeta.isHost,
+				...baseExtra,
 				...extra
 			};
 			this._sendAwareness(payload);
@@ -443,6 +453,7 @@
 			this.activeRoomId = null;
 			this.activeFileId = null;
 			this.activeScope = "note"; // "note" | "workspace"
+			this.activePassword = "";
 			this.isHost = false;
 			this.isApplyingRemote = false;
 			this.activeStrategy = "torrent";
@@ -456,6 +467,9 @@
 			this._cursorTrackingInitialized = false;
 			this._modalEventsBound = false;
 			this._targetContextActive = false;
+			this._lastLocalCursor = null;
+			this._nameSaveTimer = null;
+			this._nameSavedHintTimer = null;
 
 			this._initCursorTracking();
 			this._bindModalEvents();
@@ -487,9 +501,25 @@
 			try {
 				localStorage.setItem("keeplocal_collab_user", JSON.stringify(this.userMeta));
 			} catch (_) { }
+			if (this.isHost && this.ydoc && meta && typeof meta.name === "string" && meta.name.trim()) {
+				try {
+					const metaMap = this.ydoc.getMap("meta");
+					if (metaMap.get("hostName") !== meta.name.trim()) {
+						this.ydoc.transact(() => {
+							metaMap.set("hostName", meta.name.trim());
+						}, "local");
+					}
+				} catch (_) { }
+			}
 			if (this.provider) {
 				this.provider.userMeta = { ...this.userMeta, isHost: this.isHost };
 				this.provider.broadcastAwareness();
+			}
+			if (typeof document !== "undefined" && this.isActive()) {
+				this._renderPeers(this.getPeersList());
+				if (global.KeepLocalAPI?.refreshCollabPresenceUI) {
+					global.KeepLocalAPI.refreshCollabPresenceUI();
+				}
 			}
 		}
 
@@ -546,6 +576,7 @@
 			this.leaveSession();
 
 			this.activeRoomId = roomId.trim();
+			this.activePassword = password || "";
 			this.isHost = true;
 			this.activeStrategy = strategy;
 			this.activeScope = scope || "note";
@@ -561,31 +592,40 @@
 			const collabLib = global.KeepLocalCollab;
 			this.ydoc = new collabLib.Y.Doc();
 
+			const restoredYDoc = targetOptions?.resumeYDoc ? this._restoreYDocState(this.activeRoomId) : false;
+
 			const metaMap = this.ydoc.getMap("meta");
 			metaMap.set("scope", this.activeScope);
+			metaMap.set("hostName", this.userMeta?.name || "Host");
+			metaMap.set("ended", false);
 
 			if (this.activeScope === "workspace") {
-				// Workspace scope: sync file tree structure & active workspace name
+				// Workspace scope: sync file tree structure, workspace name, and per-file Y.Text
 				const activeWs = api?.getActiveWorkspace();
 				const wsName = activeWs ? activeWs.name : "My Notes";
 				metaMap.set("workspaceName", wsName);
 
 				const filesMap = this.ydoc.getMap("files");
 				const currentFiles = api?.getFiles() || [];
-				filesMap.set("tree", JSON.stringify(currentFiles));
+				if (!restoredYDoc) {
+					this._seedWorkspaceFileTexts(currentFiles);
+					filesMap.set("tree", JSON.stringify(this._serializeTreeMeta(currentFiles)));
+				} else if (!filesMap.get("tree")) {
+					filesMap.set("tree", JSON.stringify(this._serializeTreeMeta(currentFiles)));
+				}
 
-				// For current active note:
 				const file = api?.getActiveFile();
-				if (file) {
+				if (file && file.type === "file") {
 					this.activeFileId = file.id;
+					metaMap.set("activeFileId", file.id);
 					this.yText = this.ydoc.getText(`content_${file.id}`);
 					const initialContent = file.content || "";
-					if (initialContent.length > 0) {
+					if (!restoredYDoc && this.yText.length === 0 && initialContent.length > 0) {
 						this.yText.insert(0, initialContent);
 					}
 				}
 			} else {
-				// Note scope: sync single active document
+				// Note scope: sync single active document with real fileName
 				let file = api?.getActiveFile();
 				if (!file || file.type !== "file") {
 					if (typeof api?.addFileWithContent === "function") {
@@ -593,9 +633,10 @@
 					}
 				}
 				this.activeFileId = file ? file.id : null;
+				metaMap.set("fileName", file ? file.name : "Shared_Notes.md");
 				this.yText = this.ydoc.getText("content");
 				const initialContent = file ? (file.content || "") : "";
-				if (initialContent.length > 0) {
+				if (!restoredYDoc && this.yText.length === 0 && initialContent.length > 0) {
 					this.yText.insert(0, initialContent);
 				}
 			}
@@ -603,71 +644,237 @@
 			this._setupProvider(password, strategy);
 			this._bindYTextObserver();
 			this._bindWorkspaceObserver();
+			this._bindMetaObserver();
+			this._bindYDocPersistence();
 			this._updateUIState();
 			this._updateUrlHash();
+			this._saveSessionState(password);
+			if (this.provider) {
+				this.provider.broadcastAwareness(this._getAwarenessSnapshot({ clearCursor: true }));
+			}
+			if (api?.refreshCollabPresenceUI) api.refreshCollabPresenceUI();
 
 			console.log(`[KeepLocalCollab] Host session started on room: ${roomId} (scope: ${this.activeScope})`);
 			return true;
 		}
 
 		/**
-		 * Join an existing live collaboration session (Note or Entire Workspace)
+		 * Join an existing live collaboration session (auto-discovers scope, workspace name, and real file names)
 		 */
-		async joinSession(roomId, password = "", strategy = "torrent", scope = "note", wsName = "") {
+		async joinSession(roomId, password = "", strategy = "torrent", scope = "note", wsName = "", targetOptions = null) {
 			if (!roomId || !roomId.trim()) return false;
 			this.leaveSession();
 
 			const cleanRoomId = roomId.trim();
 			this.activeRoomId = cleanRoomId;
+			this.activePassword = password || "";
 			this.isHost = false;
 			this.activeStrategy = strategy;
 			this.activeScope = scope || "note";
+			this._joinInitialized = false;
 
-			const api = global.KeepLocalAPI;
 			const collabLib = global.KeepLocalCollab;
 			this.ydoc = new collabLib.Y.Doc();
 
-			if (this.activeScope === "workspace") {
-				// Workspace scope: ensure dedicated collaborative workspace card on Welcome screen
-				if (api && typeof api.ensureCollabWorkspace === "function") {
-					await api.ensureCollabWorkspace(wsName || "Shared Workspace", cleanRoomId);
-				} else if (api && typeof api.ensureActiveWorkspace === "function") {
-					await api.ensureActiveWorkspace();
-				}
-			} else {
-				// Note scope: ensure active workspace and dedicated collaborative note
-				if (api && typeof api.ensureActiveWorkspace === "function") {
-					await api.ensureActiveWorkspace();
-				}
-
-				const expectedFileName = `Collab_${cleanRoomId}.md`;
-				const allFiles = (typeof api?.getFiles === "function") ? api.getFiles() : [];
-				const existingCollabFile = allFiles.find(f => f.type === "file" && f.name === expectedFileName);
-
-				let targetFile = null;
-				if (existingCollabFile) {
-					if (typeof api?.openFileById === "function") {
-						await api.openFileById(existingCollabFile.id);
-					}
-					targetFile = existingCollabFile;
-				} else if (typeof api?.addFileWithContent === "function") {
-					targetFile = await api.addFileWithContent(expectedFileName, "");
-				} else {
-					targetFile = api?.getActiveFile();
-				}
-
-				this.activeFileId = targetFile?.id || null;
-				this.yText = this.ydoc.getText("content");
-			}
+			const restoredYDoc = targetOptions?.resumeYDoc ? this._restoreYDocState(cleanRoomId) : false;
 
 			this._setupProvider(password, strategy);
-			this._bindYTextObserver();
 			this._bindWorkspaceObserver();
+			this._bindMetaObserver();
+			this._bindYDocPersistence();
 			this._updateUIState();
-			this._updateUrlHash();
 
-			console.log(`[KeepLocalCollab] Joined session on room: ${cleanRoomId} (scope: ${this.activeScope})`);
+			const metaMap = this.ydoc.getMap("meta");
+
+			const finalizeJoin = async () => {
+				if (this._joinInitialized || !this.ydoc || this.activeRoomId !== cleanRoomId) return;
+				this._joinInitialized = true;
+
+				const api = global.KeepLocalAPI;
+				const discoveredScope = metaMap.get("scope") || this.activeScope || "note";
+				const discoveredWsName = metaMap.get("workspaceName") || wsName || "Shared Workspace";
+				const discoveredFileName = metaMap.get("fileName") || "Shared_Note.md";
+				const hostName = metaMap.get("hostName") || "";
+				this.activeScope = discoveredScope;
+
+				if (discoveredScope === "workspace") {
+					if (api && typeof api.ensureCollabWorkspace === "function") {
+						await api.ensureCollabWorkspace(discoveredWsName, cleanRoomId, { hostName, scope: "workspace" });
+					} else if (api && typeof api.ensureActiveWorkspace === "function") {
+						await api.ensureActiveWorkspace();
+					}
+
+					const filesMap = this.ydoc.getMap("files");
+					const treeJson = filesMap.get("tree");
+					if (treeJson && api && typeof api.setFileTree === "function") {
+						try {
+							const metaTree = JSON.parse(treeJson);
+							const hydrated = this._hydrateTreeFromYDoc(metaTree);
+							await api.setFileTree(hydrated, {
+								preferredFileId: metaMap.get("activeFileId"),
+								autoSelectFirst: true,
+								reloadActiveFile: true
+							});
+						} catch (_) { }
+					}
+
+					const activeFile = api?.getActiveFile ? api.getActiveFile() : null;
+					if (activeFile && activeFile.type === "file") {
+						this.activeFileId = activeFile.id;
+						this.yText = this.ydoc.getText(`content_${activeFile.id}`);
+					}
+				} else {
+					if (api && typeof api.ensureCollabWorkspace === "function") {
+						await api.ensureCollabWorkspace(discoveredFileName, `note_${cleanRoomId}`, { hostName, scope: "note" });
+					} else if (api && typeof api.ensureActiveWorkspace === "function") {
+						await api.ensureActiveWorkspace();
+					}
+
+					this.yText = this.ydoc.getText("content");
+					const syncedContent = this.yText.toString();
+
+					const allFiles = (typeof api?.getFiles === "function") ? api.getFiles() : [];
+					const existingFile = allFiles.find(f => f.type === "file" && f.name === discoveredFileName);
+
+					let targetFile = null;
+					if (existingFile) {
+						existingFile.content = syncedContent;
+						if (typeof api?.openFileById === "function") {
+							await api.openFileById(existingFile.id);
+						}
+						targetFile = existingFile;
+					} else if (typeof api?.addFileWithContent === "function") {
+						targetFile = await api.addFileWithContent(discoveredFileName, syncedContent);
+					} else {
+						targetFile = api?.getActiveFile();
+					}
+
+					this.activeFileId = targetFile?.id || null;
+				}
+
+				this._bindYTextObserver();
+				this._updateUrlHash();
+				this._saveSessionState(password);
+				if (this.provider) {
+					this.provider.broadcastAwareness(this._getAwarenessSnapshot({ clearCursor: true }));
+					this._renderPeers(this.getPeersList());
+				}
+				if (api?.refreshCollabPresenceUI) api.refreshCollabPresenceUI();
+				console.log(`[KeepLocalCollab] Joined session on room: ${cleanRoomId} (scope: ${this.activeScope})`);
+			};
+
+			if (restoredYDoc && metaMap.get("scope")) {
+				await finalizeJoin();
+			} else {
+				const metaObserver = () => {
+					if (metaMap.get("scope")) {
+						metaMap.unobserve(metaObserver);
+						finalizeJoin();
+					}
+				};
+				metaMap.observe(metaObserver);
+				// Fallback if peer takes longer or room was empty
+				setTimeout(() => {
+					if (!this._joinInitialized && this.activeRoomId === cleanRoomId) {
+						metaMap.unobserve(metaObserver);
+						finalizeJoin();
+					}
+				}, 3500);
+			}
+
 			return true;
+		}
+
+		_serializeTreeMeta(nodes) {
+			if (!Array.isArray(nodes)) return [];
+			return nodes.map(n => {
+				if (!n) return null;
+				const copy = { id: n.id, name: n.name, type: n.type };
+				if (n.type === "folder") {
+					copy.isOpen = !!n.isOpen;
+					copy.children = this._serializeTreeMeta(n.children || []);
+				} else {
+					if (n.isBinary) copy.isBinary = true;
+					if (n.mimeType) copy.mimeType = n.mimeType;
+				}
+				return copy;
+			}).filter(Boolean);
+		}
+
+		_seedWorkspaceFileTexts(nodes) {
+			if (!this.ydoc || !Array.isArray(nodes)) return;
+			for (const n of nodes) {
+				if (!n) continue;
+				if (n.type === "file" && !n.isBinary && typeof n.content === "string") {
+					const yt = this.ydoc.getText(`content_${n.id}`);
+					if (yt.length === 0 && n.content.length > 0) {
+						this.ydoc.transact(() => {
+							yt.insert(0, n.content);
+						}, "local");
+					}
+				} else if (n.type === "folder" && Array.isArray(n.children)) {
+					this._seedWorkspaceFileTexts(n.children);
+				}
+			}
+		}
+
+		_hydrateTreeFromYDoc(nodes) {
+			if (!this.ydoc || !Array.isArray(nodes)) return [];
+			const api = global.KeepLocalAPI;
+			return nodes.map(n => {
+				if (!n) return null;
+				const copy = { ...n };
+				if (copy.type === "folder") {
+					copy.children = this._hydrateTreeFromYDoc(copy.children || []);
+				} else if (!copy.isBinary) {
+					const yt = this.ydoc.getText(`content_${copy.id}`);
+					const ytStr = yt.toString();
+					const localNode = api?.findNode ? api.findNode(copy.id) : null;
+					copy.content = ytStr || (localNode && typeof localNode.content === "string" ? localNode.content : (copy.content || ""));
+				}
+				return copy;
+			}).filter(Boolean);
+		}
+
+		/**
+		 * Broadcast file/folder tree mutations (add, rename, move, delete) from either Host or Joiner
+		 */
+		syncFileTree(nodes) {
+			if (!this.isActive() || !this.ydoc || this.activeScope !== "workspace") return;
+			this._seedWorkspaceFileTexts(nodes);
+			const filesMap = this.ydoc.getMap("files");
+			const serialized = JSON.stringify(this._serializeTreeMeta(nodes));
+			if (filesMap.get("tree") !== serialized) {
+				this.ydoc.transact(() => {
+					filesMap.set("tree", serialized);
+				}, "local");
+			}
+		}
+
+		/**
+		 * Rebind active Y.Text when switching files in workspace scope
+		 */
+		bindActiveFile(fileId) {
+			if (!this.isActive() || !this.ydoc || this.activeScope !== "workspace" || !fileId) return;
+			const changed = this.activeFileId !== fileId;
+			if (!changed && this.yText) return;
+			this.activeFileId = fileId;
+			this._lastLocalCursor = null;
+			this.yText = this.ydoc.getText(`content_${fileId}`);
+			this._bindYTextObserver();
+			const api = global.KeepLocalAPI;
+			const f = api?.findNode ? api.findNode(fileId) : null;
+			if (f && f.type === "file" && this.yText.length === 0 && typeof f.content === "string" && f.content.length > 0) {
+				this.ydoc.transact(() => {
+					this.yText.insert(0, f.content);
+				}, "local");
+			}
+			if (this.provider) {
+				this.provider.broadcastAwareness(this._getAwarenessSnapshot({ clearCursor: true }));
+				this._renderPeers(this.getPeersList());
+				this._renderRemoteCursors(this.getPeersList());
+			}
+			if (api?.refreshCollabPresenceUI) api.refreshCollabPresenceUI();
 		}
 
 		_setupProvider(password, strategy) {
@@ -675,9 +882,13 @@
 				strategy,
 				password,
 				userMeta: { ...this.userMeta, isHost: this.isHost },
+				getAwarenessExtra: () => this._getAwarenessSnapshot(),
 				onPeersChange: (peers) => {
 					this._renderPeers(peers);
 					this._renderRemoteCursors(peers);
+					if (global.KeepLocalAPI?.refreshCollabPresenceUI) {
+						global.KeepLocalAPI.refreshCollabPresenceUI();
+					}
 				},
 				onStatusChange: (status, detail) => this._renderStatus(status, detail),
 				onSyncComplete: () => {
@@ -686,32 +897,96 @@
 			});
 		}
 
+		_getAwarenessSnapshot(opts = {}) {
+			const api = global.KeepLocalAPI;
+			const byId = (this.activeFileId && api?.findNode) ? api.findNode(this.activeFileId) : null;
+			const f = (byId && byId.type === "file") ? byId : (api?.getActiveFile ? api.getActiveFile() : null);
+			const snap = {
+				activeFile: (f && f.type === "file") ? { id: f.id, name: f.name } : null
+			};
+			if (opts.clearCursor) {
+				snap.cursor = null;
+			} else if (this._lastLocalCursor) {
+				snap.cursor = this._lastLocalCursor;
+			}
+			return snap;
+		}
+
+		getPeersList() {
+			return this.provider ? this.provider.getPeersList() : [];
+		}
+
+		getPeersForFile(fileId, fileName = "") {
+			if (!this.isActive() || !this.provider) return [];
+			const peers = this.provider.getPeersList();
+			return peers.filter(p => {
+				const pFileId = p.activeFile?.id || p.cursor?.fileId || "";
+				const pFileName = p.activeFile?.name || p.cursor?.fileName || "";
+				if (fileId && pFileId) return pFileId === fileId;
+				if (fileName && pFileName) return pFileName === fileName;
+				return false;
+			});
+		}
+
 		_bindYTextObserver() {
 			if (!this.yText) return;
-
-			this.yText.observe((event, transaction) => {
-				// Never re-apply if the transaction originated from local typing
+			if (this._boundYText && this._yTextObserverFn) {
+				try { this._boundYText.unobserve(this._yTextObserverFn); } catch (_) { }
+			}
+			this._boundYText = this.yText;
+			this._yTextObserverFn = (event, transaction) => {
 				if (transaction.origin === "local" || this.isApplyingRemote) {
 					return;
 				}
 				this._applyRemoteUpdate(event);
-			});
+			};
+			this.yText.observe(this._yTextObserverFn);
 		}
 
 		_bindWorkspaceObserver() {
 			if (!this.ydoc) return;
 			const filesMap = this.ydoc.getMap("files");
-			filesMap.observe((event) => {
-				if (this.isHost || this.activeScope !== "workspace") return;
+			filesMap.observe((event, transaction) => {
+				if (transaction?.origin === "local" || this.activeScope !== "workspace") return;
 				const treeJson = filesMap.get("tree");
 				if (!treeJson) return;
 				try {
-					const remoteFiles = JSON.parse(treeJson);
+					const remoteTree = JSON.parse(treeJson);
 					const api = global.KeepLocalAPI;
 					if (api && typeof api.setFileTree === "function") {
-						api.setFileTree(remoteFiles);
+						const hydrated = this._hydrateTreeFromYDoc(remoteTree);
+						const metaMap = this.ydoc.getMap("meta");
+						const hadActiveFile = !!(api.getActiveFile && api.getActiveFile());
+						api.setFileTree(hydrated, {
+							preferredFileId: metaMap.get("activeFileId"),
+							autoSelectFirst: !hadActiveFile,
+							reloadActiveFile: !hadActiveFile
+						});
 					}
 				} catch (_) { }
+			});
+		}
+
+		_bindMetaObserver() {
+			if (!this.ydoc) return;
+			const metaMap = this.ydoc.getMap("meta");
+			metaMap.observe((event, transaction) => {
+				if (transaction?.origin === "local") return;
+				if (!this.isHost && event?.keysChanged?.has("hostName")) {
+					const hostName = metaMap.get("hostName") || "";
+					if (hostName && global.KeepLocalAPI?.updateCollabHostName) {
+						global.KeepLocalAPI.updateCollabHostName(hostName);
+					}
+				}
+				if (!this.isHost && metaMap.get("ended") === true && !this._endedNotified) {
+					this._endedNotified = true;
+					const statusBadge = typeof document !== "undefined" ? document.getElementById("collabStatusBadge") : null;
+					if (statusBadge) {
+						statusBadge.textContent = "Host ended session";
+						statusBadge.style.color = "var(--danger)";
+					}
+					showCollabNotice("Session Ended", "The host has stopped sharing this session.");
+				}
 			});
 		}
 
@@ -723,14 +998,6 @@
 			if (this.yText.toString() === newContent) return;
 
 			syncStringToYText(this.yText, newContent);
-
-			// If workspace mode and host, also mirror to workspace files map
-			if (this.isHost && this.activeScope === "workspace") {
-				const api = global.KeepLocalAPI;
-				const filesMap = this.ydoc.getMap("files");
-				const currentFiles = api?.getFiles() || [];
-				filesMap.set("tree", JSON.stringify(currentFiles));
-			}
 		}
 
 		/**
@@ -814,10 +1081,12 @@
 					const codeArea = blockEl.querySelector(".ce-code__textarea");
 
 					if (editable) {
+						if (newBlock.data?.tight) blockEl.dataset.tight = "1";
+						else delete blockEl.dataset.tight;
 						const newText = newBlock.data?.text || "";
-						const currentText = editable.innerHTML.replace(/<br\s*[\/]?>$/i, "").trim();
-						const incomingText = newText.replace(/<br\s*[\/]?>$/i, "").trim();
-						if (currentText !== incomingText) {
+						const currentText = editable.innerHTML;
+						const isBothEmpty = (newText === "" && (currentText === "<br>" || currentText === "<br/>"));
+						if (currentText !== newText && !isBothEmpty) {
 							const isUserEditing = document.activeElement && blockEl.contains(document.activeElement);
 							if (!isUserEditing) {
 								editable.innerHTML = newText;
@@ -842,9 +1111,34 @@
 				return;
 			}
 
-			// Block count changed (Enter pressed or block deleted): render structural change
+			// Block count changed (Enter pressed or block deleted): render structural change while preserving local focus/caret
 			try {
+				let savedBlockIdx = -1;
+				let savedCharOffset = 0;
+				const activeEl = document.activeElement;
+				const activeBlock = activeEl && activeEl.closest ? activeEl.closest("#editorjs .ce-block") : null;
+				if (activeBlock) {
+					const allB = Array.from(domBlocks);
+					savedBlockIdx = allB.indexOf(activeBlock);
+					const editable = activeBlock.querySelector('[contenteditable="true"]') || activeBlock;
+					savedCharOffset = this._getCaretCharOffset(editable);
+				}
+
 				await editorInstance.render({ blocks: newBlocks });
+				if (global.KeepLocalAPI?.applyBlockTightFlags) {
+					global.KeepLocalAPI.applyBlockTightFlags(newBlocks);
+				}
+
+				if (savedBlockIdx >= 0) {
+					const updatedBlocks = document.querySelectorAll("#editorjs .ce-block");
+					const targetBlock = updatedBlocks[Math.min(savedBlockIdx, updatedBlocks.length - 1)];
+					const editable = targetBlock?.querySelector('[contenteditable="true"]');
+					if (editable) {
+						editable.focus();
+						this._setCaretCharOffset(editable, savedCharOffset);
+					}
+				}
+
 				if (this.provider) {
 					setTimeout(() => {
 						this._renderRemoteCursors(this.provider.getPeersList());
@@ -1119,14 +1413,18 @@
 				const selStart = textarea.selectionStart;
 				const selEnd = textarea.selectionEnd;
 
+				const cursorPayload = {
+					mode: "plain",
+					charOffset: selStart,
+					selLength: Math.max(0, selEnd - selStart),
+					fileId: activeFile ? activeFile.id : "",
+					fileName: activeFile ? activeFile.name : "",
+					updatedAt: Date.now()
+				};
+				this._lastLocalCursor = cursorPayload;
 				this.provider.broadcastAwareness({
-					cursor: {
-						mode: "plain",
-						charOffset: selStart,
-						selLength: Math.max(0, selEnd - selStart),
-						fileName: activeFile ? activeFile.name : "",
-						updatedAt: Date.now()
-					}
+					cursor: cursorPayload,
+					activeFile: activeFile ? { id: activeFile.id, name: activeFile.name } : null
 				});
 			} else {
 				// Block Mode (Editor.js)
@@ -1146,15 +1444,19 @@
 
 				const selLength = sel.isCollapsed ? 0 : (sel.toString() ? sel.toString().length : 0);
 
+				const cursorPayload = {
+					mode: "block",
+					blockIndex: blockIndex >= 0 ? blockIndex : 0,
+					charOffset,
+					selLength,
+					fileId: activeFile ? activeFile.id : "",
+					fileName: activeFile ? activeFile.name : "",
+					updatedAt: Date.now()
+				};
+				this._lastLocalCursor = cursorPayload;
 				this.provider.broadcastAwareness({
-					cursor: {
-						mode: "block",
-						blockIndex: blockIndex >= 0 ? blockIndex : 0,
-						charOffset,
-						selLength,
-						fileName: activeFile ? activeFile.name : "",
-						updatedAt: Date.now()
-					}
+					cursor: cursorPayload,
+					activeFile: activeFile ? { id: activeFile.id, name: activeFile.name } : null
 				});
 			}
 		}
@@ -1182,8 +1484,9 @@
 				if (!cur || (now - (cur.updatedAt || 0) > 45000)) continue;
 
 				// In workspace mode, ensure peer is on the same file
-				if (this.activeScope === "workspace" && cur.fileName && activeFile && cur.fileName !== activeFile.name) {
-					continue;
+				if (this.activeScope === "workspace" && activeFile) {
+					if (cur.fileId && cur.fileId !== activeFile.id) continue;
+					if (!cur.fileId && cur.fileName && cur.fileName !== activeFile.name) continue;
 				}
 
 				if (editorMode === "block") {
@@ -1280,27 +1583,102 @@
 		 * Leave current collaboration room
 		 */
 		leaveSession() {
+			const prevRoomId = this.activeRoomId;
+			if (this.isHost && this.ydoc) {
+				try {
+					this.ydoc.getMap("meta").set("ended", true);
+				} catch (_) { }
+			}
 			if (this.provider) {
 				this.provider.destroy();
 				this.provider = null;
 			}
 			this.ydoc = null;
 			this.yText = null;
+			this._boundYText = null;
+			this._yTextObserverFn = null;
+			this._endedNotified = false;
 			this.activeRoomId = null;
 			this.activeFileId = null;
+			this.activePassword = "";
+			this._lastLocalCursor = null;
 			this.isHost = false;
 
-			const overlay = document.getElementById("collabCursorOverlay");
+			const overlay = typeof document !== "undefined" ? document.getElementById("collabCursorOverlay") : null;
 			if (overlay) overlay.innerHTML = "";
 
-			document.querySelectorAll(".ce-block.collab-peer-active").forEach(el => {
-				el.classList.remove("collab-peer-active");
-				el.style.removeProperty("--peer-color");
-			});
+			if (typeof document !== "undefined") {
+				document.querySelectorAll(".ce-block.collab-peer-active").forEach(el => {
+					el.classList.remove("collab-peer-active");
+					el.style.removeProperty("--peer-color");
+				});
+			}
 
 			this._updateUIState();
 			this._cleanUrlHash();
+			this._clearSessionState(prevRoomId);
+			if (global.KeepLocalAPI?.refreshCollabPresenceUI) {
+				global.KeepLocalAPI.refreshCollabPresenceUI();
+			}
 			console.log("[KeepLocalCollab] Session closed.");
+		}
+
+		_bindYDocPersistence() {
+			if (!this.ydoc || !this.activeRoomId || typeof sessionStorage === "undefined") return;
+			const persist = () => {
+				if (!this.ydoc || !this.activeRoomId) return;
+				try {
+					const collabLib = global.KeepLocalCollab;
+					const bytes = collabLib.Y.encodeStateAsUpdate(this.ydoc);
+					let binary = "";
+					for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+					sessionStorage.setItem(`keeplocal_ydoc_${this.activeRoomId}`, btoa(binary));
+				} catch (_) { }
+			};
+			persist();
+			this.ydoc.on("update", persist);
+		}
+
+		_restoreYDocState(roomId) {
+			if (!this.ydoc || !roomId || typeof sessionStorage === "undefined") return false;
+			try {
+				const raw = sessionStorage.getItem(`keeplocal_ydoc_${roomId}`);
+				if (!raw) return false;
+				const binary = atob(raw);
+				const bytes = new Uint8Array(binary.length);
+				for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+				const collabLib = global.KeepLocalCollab;
+				collabLib.Y.applyUpdate(this.ydoc, bytes, "local");
+				return true;
+			} catch (_) {
+				return false;
+			}
+		}
+
+		_saveSessionState(password = "") {
+			if (typeof sessionStorage === "undefined" || !this.activeRoomId) return;
+			try {
+				const api = global.KeepLocalAPI;
+				const activeWs = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
+				sessionStorage.setItem("keeplocal_collab_session", JSON.stringify({
+					roomId: this.activeRoomId,
+					scope: this.activeScope,
+					isHost: !!this.isHost,
+					strategy: this.activeStrategy || "torrent",
+					password: password || "",
+					workspaceId: activeWs?.id || null,
+					fileId: this.activeFileId || null,
+					wsName: activeWs?.name || ""
+				}));
+			} catch (_) { }
+		}
+
+		_clearSessionState(roomId = null) {
+			if (typeof sessionStorage === "undefined") return;
+			try {
+				sessionStorage.removeItem("keeplocal_collab_session");
+				if (roomId) sessionStorage.removeItem(`keeplocal_ydoc_${roomId}`);
+			} catch (_) { }
 		}
 
 		// ============================================================
@@ -1350,43 +1728,92 @@
 			}
 		}
 
+		_buildPeerRow(peerInfo, isSelf) {
+			const api = global.KeepLocalAPI;
+			const item = document.createElement("div");
+			item.className = "collab-peer-item";
+
+			const dot = document.createElement("span");
+			dot.className = "collab-peer-dot";
+			dot.style.background = peerInfo.color || PEER_COLORS[0];
+			item.appendChild(dot);
+
+			const nameWrap = document.createElement("span");
+			nameWrap.className = "collab-peer-name";
+			nameWrap.textContent = peerInfo.name || "Peer";
+			if (isSelf) {
+				const youTag = document.createElement("b");
+				youTag.textContent = " (You)";
+				nameWrap.appendChild(youTag);
+			}
+			item.appendChild(nameWrap);
+
+			const fileRef = peerInfo.activeFile?.id
+				? peerInfo.activeFile
+				: (peerInfo.cursor?.fileId ? { id: peerInfo.cursor.fileId, name: peerInfo.cursor.fileName || "" } : null);
+			if (this.activeScope === "workspace" && fileRef && (fileRef.name || fileRef.id)) {
+				const fileName = fileRef.name || (api?.findNode?.(fileRef.id)?.name) || "";
+				if (fileName) {
+					const isEditing = !!(peerInfo.cursor && (Date.now() - (peerInfo.cursor.updatedAt || 0) < 12000));
+					const fileBtn = document.createElement(isSelf ? "span" : "button");
+					fileBtn.className = `collab-peer-file${isEditing ? " is-editing" : ""}${isSelf ? "" : " is-clickable"}`;
+					fileBtn.title = isSelf
+						? `You are viewing ${fileName}`
+						: `${peerInfo.name || "Peer"} is ${isEditing ? "editing" : "viewing"} ${fileName} (click to open)`;
+					if (!isSelf) {
+						fileBtn.type = "button";
+						fileBtn.onclick = async () => {
+							if (api?.openFileById) {
+								await api.openFileById(fileRef.id);
+								this.closeModal();
+							}
+						};
+					}
+					fileBtn.textContent = `${isEditing ? "✎ " : ""}${fileName}`;
+					item.appendChild(fileBtn);
+				}
+			}
+
+			if (peerInfo.isHost) {
+				const role = document.createElement("span");
+				role.className = "collab-peer-role";
+				role.textContent = "Host";
+				item.appendChild(role);
+			}
+
+			return item;
+		}
+
 		_renderPeers(peers) {
 			const peersListEl = document.getElementById("collabPeersList");
 			const peerAvatarsEl = document.getElementById("collabPeerAvatars");
+			const api = global.KeepLocalAPI;
 
 			if (peersListEl) {
 				peersListEl.innerHTML = "";
-				// Add self
-				const selfItem = document.createElement("div");
-				selfItem.className = "collab-peer-item";
-				selfItem.innerHTML = `
-					<span class="collab-peer-dot" style="background:${this.userMeta.color}"></span>
-					<span class="collab-peer-name">${this.userMeta.name} <b>(You)</b></span>
-					${this.isHost ? '<span class="collab-peer-role">Host</span>' : ""}
-				`;
-				peersListEl.appendChild(selfItem);
+				const selfFile = (this.activeFileId && api?.findNode) ? api.findNode(this.activeFileId) : (api?.getActiveFile ? api.getActiveFile() : null);
+				const selfInfo = {
+					name: this.userMeta.name,
+					color: this.userMeta.color,
+					isHost: this.isHost,
+					activeFile: (selfFile && selfFile.type === "file") ? { id: selfFile.id, name: selfFile.name } : null,
+					cursor: null
+				};
+				peersListEl.appendChild(this._buildPeerRow(selfInfo, true));
 
-				// Add peers
 				peers.forEach((p) => {
-					const item = document.createElement("div");
-					item.className = "collab-peer-item";
-					item.innerHTML = `
-						<span class="collab-peer-dot" style="background:${p.color}"></span>
-						<span class="collab-peer-name">${p.name || "Anonymous Peer"}</span>
-						${p.isHost ? '<span class="collab-peer-role">Host</span>' : ""}
-					`;
-					peersListEl.appendChild(item);
+					peersListEl.appendChild(this._buildPeerRow(p, false));
 				});
 			}
 
 			if (peerAvatarsEl) {
 				peerAvatarsEl.innerHTML = "";
-				// Render avatar bubbles in top bar
 				peers.slice(0, 4).forEach((p) => {
 					const dot = document.createElement("div");
 					dot.className = "collab-avatar-bubble";
 					dot.style.borderColor = p.color;
-					dot.title = p.name;
+					const peerFileName = p.activeFile?.name || p.cursor?.fileName || "";
+					dot.title = peerFileName ? `${p.name} — ${peerFileName}` : (p.name || "Peer");
 					dot.textContent = (p.name || "P").charAt(0).toUpperCase();
 					peerAvatarsEl.appendChild(dot);
 				});
@@ -1457,6 +1884,42 @@
 			}
 
 			if (roomId) {
+				let saved = null;
+				try {
+					if (typeof sessionStorage !== "undefined") {
+						const raw = sessionStorage.getItem("keeplocal_collab_session");
+						if (raw) saved = JSON.parse(raw);
+					}
+				} catch (_) { }
+
+				if (saved && saved.roomId === roomId) {
+					setTimeout(async () => {
+						if (saved.isHost) {
+							await this.startHostSession(
+								saved.roomId,
+								saved.password || password,
+								saved.strategy || "torrent",
+								saved.scope || scope,
+								{
+									workspaceId: saved.workspaceId || null,
+									fileId: saved.fileId || null,
+									resumeYDoc: true
+								}
+							);
+						} else {
+							await this.joinSession(
+								saved.roomId,
+								saved.password || password,
+								saved.strategy || "torrent",
+								saved.scope || scope,
+								saved.wsName || wsName,
+								{ resumeYDoc: true }
+							);
+						}
+					}, 350);
+					return;
+				}
+
 				setTimeout(() => {
 					this.openModal({ initialRoomId: roomId, initialPassword: password, scope, wsName });
 				}, 400);
@@ -1510,6 +1973,43 @@
 				const passEl = document.getElementById("collabHostPassword");
 				if (stratEl) stratEl.addEventListener("change", () => this._updateAdvancedSummary());
 				if (passEl) passEl.addEventListener("input", () => this._updateAdvancedSummary());
+
+				const nameInput = document.getElementById("collabUserNameInput");
+				const hintEl = document.getElementById("collabIdentityHint");
+				const commitName = (nameVal) => {
+					const trimmed = (nameVal || "").trim();
+					if (!trimmed) return;
+					if (trimmed !== this.userMeta.name) {
+						this.saveUserMeta({ name: trimmed });
+						if (hintEl) {
+							hintEl.textContent = "Saved";
+							hintEl.classList.add("is-saved");
+							clearTimeout(this._nameSavedHintTimer);
+							this._nameSavedHintTimer = setTimeout(() => {
+								hintEl.textContent = "Shown to collaborators";
+								hintEl.classList.remove("is-saved");
+							}, 1400);
+						}
+					}
+				};
+				if (nameInput) {
+					nameInput.addEventListener("input", () => {
+						clearTimeout(this._nameSaveTimer);
+						this._nameSaveTimer = setTimeout(() => commitName(nameInput.value), 220);
+					});
+					nameInput.addEventListener("change", () => {
+						clearTimeout(this._nameSaveTimer);
+						commitName(nameInput.value);
+					});
+					nameInput.addEventListener("blur", () => {
+						clearTimeout(this._nameSaveTimer);
+						if (!nameInput.value.trim()) {
+							nameInput.value = this.userMeta.name;
+						} else {
+							commitName(nameInput.value);
+						}
+					});
+				}
 			};
 
 			if (document.readyState === "loading") {
@@ -1687,6 +2187,16 @@
 			this._syncTargetPickerScopeUI();
 		}
 
+		_buildShareLink(roomId, password = "", scope = "note", wsName = "") {
+			const cleanRoom = encodeURIComponent(roomId || "");
+			const cleanScope = (scope === "workspace") ? "workspace" : "note";
+			const params = [];
+			if (cleanScope === "workspace" && wsName) params.push(`name=${encodeURIComponent(wsName)}`);
+			if (password) params.push(`key=${encodeURIComponent(password)}`);
+			const qs = params.length ? `?${params.join("&")}` : "";
+			return `${window.location.origin}${window.location.pathname}#/collab/${cleanScope}/${cleanRoom}${qs}`;
+		}
+
 		openModal(preset = {}) {
 			const modal = document.getElementById("collabModalOverlay");
 			if (!modal) return;
@@ -1751,17 +2261,26 @@
 			if (nameInput) nameInput.value = this.userMeta.name;
 
 			if (this.isActive()) {
-				// Show Active Session details
+				// Show Active Session details (keep display name editable live!)
 				if (hostTab) hostTab.classList.add("hidden");
 				if (joinTab) joinTab.classList.add("hidden");
-				if (identityBar) identityBar.classList.add("hidden");
+				if (identityBar) identityBar.classList.remove("hidden");
 				if (hostSection) hostSection.classList.add("hidden");
 				if (joinSection) joinSection.classList.add("hidden");
 				if (activeSection) activeSection.classList.remove("hidden");
 
+				const linkInput = document.getElementById("collabShareLinkInput");
+				if (linkInput) {
+					linkInput.value = this._buildShareLink(
+						this.activeRoomId,
+						this.activePassword || "",
+						this.activeScope,
+						activeWs?.name || ""
+					);
+				}
 				const activeRoomSpan = document.getElementById("collabActiveRoomText");
 				if (activeRoomSpan) activeRoomSpan.textContent = `${this.activeRoomId} (${this.activeScope})`;
-				this._renderPeers(this.provider ? this.provider.getPeersList() : []);
+				this._renderPeers(this.getPeersList());
 			} else {
 				if (hostTab) hostTab.classList.remove("hidden");
 				if (joinTab) joinTab.classList.remove("hidden");
@@ -1879,14 +2398,11 @@
 		if (success) {
 			const api = global.KeepLocalAPI;
 			const ws = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
-			const wsParam = (scope === "workspace" && ws) ? `?name=${encodeURIComponent(ws.name)}` : "";
-			const passParam = password ? `${wsParam ? "&" : "?"}key=${encodeURIComponent(password)}` : "";
-
-			const link = `${window.location.origin}${window.location.pathname}#/collab/${scope}/${encodeURIComponent(roomId)}${wsParam}${passParam}`;
+			const link = global.KeepLocalCollabManager._buildShareLink(roomId, password, scope, ws ? ws.name : "");
 			const linkInput = document.getElementById("collabShareLinkInput");
 			if (linkInput) linkInput.value = link;
 
-			// Switch view to active
+			// Switch view to active while keeping display name editable
 			const hostTab = document.getElementById("collabTabHost");
 			const joinTab = document.getElementById("collabTabJoin");
 			const identityBar = document.getElementById("collabIdentityBar");
@@ -1895,13 +2411,14 @@
 			const activeSection = document.getElementById("collabActiveSection");
 			if (hostTab) hostTab.classList.add("hidden");
 			if (joinTab) joinTab.classList.add("hidden");
-			if (identityBar) identityBar.classList.add("hidden");
+			if (identityBar) identityBar.classList.remove("hidden");
 			if (hostSection) hostSection.classList.add("hidden");
 			if (joinSection) joinSection.classList.add("hidden");
 			if (activeSection) activeSection.classList.remove("hidden");
 
 			const activeRoomSpan = document.getElementById("collabActiveRoomText");
 			if (activeRoomSpan) activeRoomSpan.textContent = `${roomId} (${scope})`;
+			global.KeepLocalCollabManager._renderPeers(global.KeepLocalCollabManager.getPeersList());
 			if (window.lucide) window.lucide.createIcons();
 		}
 	};
@@ -1961,9 +2478,10 @@
 		const strategy = stratInput?.value || "torrent";
 		const success = await global.KeepLocalCollabManager.joinSession(roomId, password, strategy, scope, wsName);
 		if (success) {
-			const link = `${window.location.origin}${window.location.pathname}#/collab/${scope}/${encodeURIComponent(roomId)}${password ? "?key=" + encodeURIComponent(password) : ""}`;
 			const linkInput = document.getElementById("collabShareLinkInput");
-			if (linkInput) linkInput.value = link;
+			if (linkInput) {
+				linkInput.value = global.KeepLocalCollabManager._buildShareLink(roomId, password, scope, wsName);
+			}
 
 			// Close modal immediately so the user can interact directly with the collaborative canvas
 			global.KeepLocalCollabManager.closeModal();

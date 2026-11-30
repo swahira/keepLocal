@@ -174,6 +174,16 @@
                 <p>No workspaces yet</p>
                 <small>Click "New Workspace" to get started</small>
             </div>
+
+            <div id="sharedWorkspacesSection" class="shared-workspaces-section hidden">
+                <div class="shared-workspaces-header">
+                    <h3>Shared with Me</h3>
+                    <span id="sharedWsCountBadge" class="ws-count-badge">0</span>
+                </div>
+                <div id="sharedWorkspacesList" class="workspaces-list">
+                    <!-- Populated by JS for joined collab workspaces -->
+                </div>
+            </div>
         </div>
     </div>
 
@@ -580,10 +590,14 @@
             </div>
 
             <div class="collab-modal-body">
-                <!-- Shared Display Name across Host & Join -->
+                <!-- Shared Display Name across Host, Join & Active Session -->
                 <div id="collabIdentityBar" class="collab-identity-bar">
-                    <label class="collab-label" for="collabUserNameInput">Your Display Name</label>
-                    <input id="collabUserNameInput" class="modal-input" placeholder="Your name (e.g. Alice)" />
+                    <div class="collab-identity-header">
+                        <label class="collab-label" for="collabUserNameInput">Your Display Name</label>
+                        <span id="collabIdentityHint" class="collab-identity-hint">Shown to collaborators</span>
+                    </div>
+                    <input id="collabUserNameInput" class="modal-input" maxlength="40" spellcheck="false"
+                        placeholder="Enter your name (e.g. Alice)" />
                 </div>
 
                 <!-- Host Section -->
