@@ -1249,18 +1249,29 @@ select:focus-visible {
 	pointer-events: none;
 
 	background: var(--bg-primary);
+	color: var(--text-primary);
+	text-shadow: none !important;
 	border: none;
 	z-index: 1;
 	box-sizing: border-box;
 }
 
-#codeHighlightPre code {
+#codeHighlightPre code,
+#codeHighlightPre code[class*="language-"] {
 	font-family: inherit;
 	font-size: inherit;
 	line-height: inherit;
 	letter-spacing: inherit;
+	color: var(--text-primary);
+	text-shadow: none !important;
 	background: transparent !important;
 	padding: 0 !important;
+}
+
+#codeHighlightPre .token.operator,
+#codeHighlightPre .token.entity,
+#codeHighlightPre .token.url {
+	background: transparent !important;
 }
 
 #editor {

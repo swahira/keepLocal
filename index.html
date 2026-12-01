@@ -32,6 +32,14 @@
     <!-- Prism.js Syntax Highlighting -->
     <link id="prismTheme" rel="stylesheet"
         href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <script>
+        try {
+            if (localStorage.getItem("keeplocal_global_theme") === "light") {
+                var pLink = document.getElementById("prismTheme");
+                if (pLink) pLink.href = "https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism.min.css";
+            }
+        } catch (_) { }
+    </script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
     <script
         src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>

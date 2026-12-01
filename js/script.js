@@ -4500,8 +4500,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 		isInitEditor = false;
 		updateLineNumbers();
 		updateBreadcrumbs();
-		if (editorMode === "plain") {
+		if (isEffectivePlainMode(file)) {
 			updateCodeHighlighting();
+			const preEl = document.getElementById("codeHighlightPre");
+			if (preEl && editorTextarea) {
+				preEl.scrollTop = editorTextarea.scrollTop;
+				preEl.scrollLeft = editorTextarea.scrollLeft;
+			}
 		}
 	}
 	if (typeof window !== "undefined") {
@@ -4512,9 +4517,18 @@ document.addEventListener("DOMContentLoaded", async () => {
 		window.__setEditorMode = (m) => { editorMode = m; };
 	}
 
+	function isEffectivePlainMode(targetFile = null) {
+		if (editorMode === "plain") return true;
+		const f = targetFile || findNode(files, selectedId) || findNode(files, editorLoadedFileId);
+		if (f && f.type === "file" && !isImageFile(f.name) && !isMarkdownFile(f.name)) {
+			return true;
+		}
+		return !!(plainWrapper && !plainWrapper.classList.contains("hidden"));
+	}
+
 	// Sync overlay scroll
 	function updateCodeHighlighting() {
-		if (editorMode !== "plain") return;
+		if (!isEffectivePlainMode()) return;
 		const codeEl = document.getElementById("codeHighlightContent");
 		const preEl = document.getElementById("codeHighlightPre");
 
@@ -4530,7 +4544,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 			return;
 		}
 
-		const file = findNode(files, selectedId);
+		const file = findNode(files, selectedId) || findNode(files, editorLoadedFileId);
 		const ext = file?.name
 			? file.name.split(".").pop().toLowerCase()
 			: "";
@@ -5143,7 +5157,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 		getActiveFile: () => (selectedId ? findNode(files, selectedId) : null),
 		getActiveFileId: () => selectedId,
 		getFiles: () => files,
-		getEditorMode: () => editorMode,
+		getEditorMode: () => (isEffectivePlainMode() ? "plain" : "block"),
 		getEditorInstance: () => editorInstance,
 		getEditorTextarea: () => editorTextarea,
 		findNode: (id) => findNode(files, id),
