@@ -493,5 +493,74 @@ console.log("✓ mergeFileTrees binary preservation, deduplication and healing t
 	assert.strictEqual(isEqual2, false, "Different blobs must evaluate to not equal");
 	console.log("✓ computeBlobHash & areBlobsEqual attachment deduplication tests passed");
 
+	// 13. Document Classification & Binary Tree Merge Tests
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("report.pdf"), "pdf");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("brief.DOCX"), "word");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("legacy.doc"), "word");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("notes.odt"), "word");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("memo.rtf"), "word");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("budget.xlsx"), "spreadsheet");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("data.CSV"), "spreadsheet");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("grid.tsv"), "spreadsheet");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("deck.pptx"), "presentation");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("slides.odp"), "presentation");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("track.mp3"), "audio");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("clip.mp4"), "video");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("notes.md"), "");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentCategory("photo.png"), "");
+
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("report.pdf"), true);
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("brief.docx"), true);
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("budget.xlsx"), true);
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("deck.pptx"), true);
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("track.mp3"), true);
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("data.csv"), false, "CSV remains editable text by default");
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("grid.tsv"), false, "TSV remains editable text by default");
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("notes.md"), false);
+	assert.strictEqual(KeepLocalMarkdown.isBinaryDocumentFile("photo.png"), false);
+
+	assert.strictEqual(KeepLocalMarkdown.isDocumentFile("data.csv"), true);
+	assert.strictEqual(KeepLocalMarkdown.isDocumentFile("report.pdf"), true);
+	assert.strictEqual(KeepLocalMarkdown.isDocumentFile("notes.md"), false);
+
+	assert.strictEqual(KeepLocalMarkdown.getDocumentMimeType("report.pdf"), "application/pdf");
+	assert.strictEqual(
+		KeepLocalMarkdown.getDocumentMimeType("brief.docx"),
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	);
+	assert.strictEqual(
+		KeepLocalMarkdown.getDocumentMimeType("budget.xlsx"),
+		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	);
+	assert.strictEqual(
+		KeepLocalMarkdown.getDocumentMimeType("deck.pptx"),
+		"application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	);
+	assert.strictEqual(KeepLocalMarkdown.getDocumentMimeType("data.csv"), "text/csv");
+	assert.strictEqual(KeepLocalMarkdown.getDocumentMimeType("grid.tsv"), "text/tab-separated-values");
+
+	const pdfBlobA = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31])], { type: "application/pdf" });
+	const docxBlob = new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14])], {
+		type: KeepLocalMarkdown.getDocumentMimeType("spec.docx")
+	});
+	const docBase = [
+		{ id: "d_pdf_1", name: "handout.pdf", type: "file", isBinary: true, mimeType: "application/pdf", content: pdfBlobA },
+		{ id: "d_bad_1", name: "corrupted.docx", type: "file", isBinary: true, mimeType: KeepLocalMarkdown.getDocumentMimeType("c.docx"), content: {} }
+	];
+	const docLocal = [
+		{ id: "d_pdf_l", name: "handout.pdf", type: "file", isBinary: true, mimeType: "application/pdf", content: pdfBlobA },
+		{ id: "d_docx_l", name: "spec.docx", type: "file", isBinary: true, mimeType: KeepLocalMarkdown.getDocumentMimeType("spec.docx"), content: docxBlob },
+		{ id: "d_bad_l", name: "corrupted.docx", type: "file", isBinary: true, mimeType: KeepLocalMarkdown.getDocumentMimeType("c.docx"), content: docxBlob }
+	];
+	const mergedDocs = KeepLocalMarkdown.mergeFileTrees(docBase, docLocal);
+	const mergedPdf = mergedDocs.find(n => n.name === "handout.pdf");
+	const mergedSpec = mergedDocs.find(n => n.name === "spec.docx");
+	const healedDocx = mergedDocs.find(n => n.name === "corrupted.docx");
+	assert.ok(mergedPdf && mergedPdf.content instanceof Blob, "Binary PDF Blob preserved");
+	assert.strictEqual(mergedDocs.some(n => n.name === "handout (local).pdf"), false, "Identical binary PDF must not duplicate as (local)");
+	assert.ok(mergedSpec && mergedSpec.content instanceof Blob, "New DOCX Blob merged cleanly");
+	assert.ok(healedDocx && healedDocx.content instanceof Blob, "Corrupted DOCX healed by healthy local Blob");
+	console.log("✓ Document classification, MIME helpers & mergeFileTrees binary doc tests passed");
+
 	console.log("All KeepLocalMarkdown unit tests passed successfully!");
 })();

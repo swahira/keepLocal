@@ -19,6 +19,7 @@
   <!-- Load Modules -->
   <script src="../js/db.js"></script>
   <script src="../js/markdown.js"></script>
+  <script src="../js/viewer.js"></script>
 
   <script>
     (async function runTests() {
@@ -193,6 +194,32 @@
         const special = KeepLocalMarkdown.resolveSafeZipPath("dir:one/bad*file?.md");
         assert(special[0] === "dir_one" && special[1] === "bad_file_.md", "Special characters sanitized");
         logPass("KeepLocalMarkdown resolveSafeZipPath Zip Slip & OS sanitization passed in browser");
+
+        // -------------------------------------------------------------
+        // TEST 10: Binary Document Blob Persistence in IndexedDB & Viewer API
+        // -------------------------------------------------------------
+        const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+        const pdfBlob = new Blob([pdfBytes], { type: "application/pdf" });
+        const docFiles = [
+          {
+            id: "doc_pdf_1",
+            name: "sample.pdf",
+            type: "file",
+            isBinary: true,
+            mimeType: KeepLocalMarkdown.getDocumentMimeType("sample.pdf"),
+            content: pdfBlob
+          }
+        ];
+        await KeepLocalDB.saveFiles("ws_docs", docFiles);
+        const reloadedDocs = await KeepLocalDB.getFiles("ws_docs");
+        assert(reloadedDocs.length === 1 && reloadedDocs[0].content instanceof Blob, "Binary PDF Blob persists in IndexedDB");
+        assert(reloadedDocs[0].content.size === pdfBytes.length, "Binary PDF Blob size preserved in IndexedDB");
+        await KeepLocalDB.deleteWorkspaceData("ws_docs");
+
+        assert(typeof KeepLocalViewer.parseCsvTable === "function", "KeepLocalViewer module loaded in browser");
+        const csvParsed = KeepLocalViewer.parseCsvTable("col1,col2\nhello,world", ",");
+        assert(csvParsed.length === 2 && csvParsed[1][0] === "hello", "Browser KeepLocalViewer.parseCsvTable passed");
+        logPass("Binary Document IndexedDB persistence & KeepLocalViewer browser checks passed");
 
         statusEl.textContent = "ALL TESTS PASSED";
         statusEl.className = "test-pass";

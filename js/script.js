@@ -26,6 +26,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 	let isLocalUserEditing = false;
 	let lastLocalUserEditTime = 0;
 	let editorLoadedFileId = null;
+	let csvPreviewFileId = null;
 	let isAddingFile = false;
 	let isOpenTabInProgress = false;
 	let editorSaveTimer = null;
@@ -100,6 +101,28 @@ document.addEventListener("DOMContentLoaded", async () => {
 			avif: "image/avif"
 		};
 		return map[ext] || "image/png";
+	}
+
+	function isBinaryDocumentFile(filename) {
+		return KeepLocalMarkdown.isBinaryDocumentFile(filename);
+	}
+
+	function isDocumentFile(filename) {
+		return KeepLocalMarkdown.isDocumentFile(filename);
+	}
+
+	function getDocumentCategory(filename) {
+		return KeepLocalMarkdown.getDocumentCategory(filename);
+	}
+
+	function getDocumentMimeType(filename) {
+		return KeepLocalMarkdown.getDocumentMimeType(filename);
+	}
+
+	function isActiveDocumentView(file) {
+		if (!file || file.type !== "file" || isImageFile(file.name)) return false;
+		if (isBinaryDocumentFile(file.name) || file.isBinary) return true;
+		return csvPreviewFileId === file.id && getDocumentCategory(file.name) === "spreadsheet";
 	}
 
 	// ============================================================
@@ -1046,9 +1069,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 				const fname = parts.pop();
 				if (!fname) return;
 				const isImg = isImageFile(fname);
+				const isDocBin = !isImg && isBinaryDocumentFile(fname);
+				const isBin = isImg || isDocBin;
 				let content;
-				if (isImg) {
-					content = await entry.async("blob");
+				if (isBin) {
+					const rawBlob = await entry.async("blob");
+					const mime = isImg ? getImageMimeType(fname) : getDocumentMimeType(fname);
+					content = rawBlob.type === mime ? rawBlob : new Blob([rawBlob], { type: mime });
 				} else {
 					content = await entry.async("string");
 				}
@@ -1060,8 +1087,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 					name: safeName,
 					type: "file",
 					content,
-					isBinary: isImg,
-					mimeType: isImg ? getImageMimeType(fname) : "text/plain"
+					isBinary: isBin,
+					mimeType: isImg ? getImageMimeType(fname) : (isDocBin ? getDocumentMimeType(fname) : "text/plain")
 				});
 			}));
 
@@ -1162,6 +1189,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 				if (typeof attachmentBlobUrlMap !== "undefined") {
 					attachmentBlobUrlMap.forEach(url => URL.revokeObjectURL(url));
 					attachmentBlobUrlMap.clear();
+				}
+				if (window.KeepLocalViewer?.clearViewer) {
+					window.KeepLocalViewer.clearViewer();
 				}
 			}
 
@@ -1301,7 +1331,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 		if (!idToSave) return;
 		const f = findNode(files, idToSave);
 		if (!f || f.type !== "file") return;
-		if (isImageFile(f.name) || f.isBinary) return; // Binary images are not overwritten by text editor
+		if (isImageFile(f.name) || isBinaryDocumentFile(f.name) || f.isBinary) return; // Binary attachments are not overwritten by text editor
 		const isMarkdown = isMarkdownFile(f.name);
 		if (editorMode === "block" && isMarkdown && editorInstance) {
 			try {
@@ -1427,7 +1457,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 		const f = selectedId ? findNode(files, selectedId) : null;
 		const hasFile = !!(f && f.type === "file");
 		const isImg = hasFile && isImageFile(f.name);
-		const isMarkdown = hasFile && !isImg && isMarkdownFile(f.name);
+		const isDoc = hasFile && isActiveDocumentView(f);
+		const isMarkdown = hasFile && !isImg && !isDoc && isMarkdownFile(f.name);
+		const isCsv = hasFile && !isImg && !f.isBinary && getDocumentCategory(f.name) === "spreadsheet";
+		const csvBtn = document.getElementById("csvPreviewBtn");
+		if (csvBtn) {
+			csvBtn.classList.toggle("hidden", !isCsv || isDoc);
+		}
 
 		if (modeSwitchGroup) {
 			if (isMarkdown) {
@@ -1438,12 +1474,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 		}
 
 		if (textControlsGroup) {
-			if (hasFile && !isImg) {
+			if (hasFile && !isImg && !isDoc) {
 				textControlsGroup.classList.remove("hidden");
 			} else {
 				textControlsGroup.classList.add("hidden");
 			}
 		}
+
+		if (isImg || isDoc) return;
 
 		if (editorMode === "block") {
 			modeBlockBtn?.classList.add("active");
@@ -2393,8 +2431,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 					if (!existing) {
 						targetArr.push(cloneFileNode(src));
 					} else {
-						const isSrcImg = !!(src.isBinary || isImageFile(src.name));
-						const isExistingImg = !!(existing.isBinary || isImageFile(existing.name));
+						const isSrcImg = !!(src.isBinary || isImageFile(src.name) || isBinaryDocumentFile(src.name));
+						const isExistingImg = !!(existing.isBinary || isImageFile(existing.name) || isBinaryDocumentFile(existing.name));
 
 						if (isSrcImg || isExistingImg) {
 							// Preserve valid binary attachment data; do not duplicate images into (local) copies
@@ -2687,15 +2725,18 @@ document.addEventListener("DOMContentLoaded", async () => {
 					});
 				} else {
 					const ext = name.split(".").pop()?.toLowerCase();
-					const isText = TEXT_EXTS.has(ext);
+					const isText = TEXT_EXTS.has(ext) || ext === "csv" || ext === "tsv";
 					const isImg = isImageFile(name);
-					if (!isText && !isImg) continue;
+					const isDocBin = !isImg && isBinaryDocumentFile(name);
+					const isBin = isImg || isDocBin;
+					if (!isText && !isBin) continue;
 					try {
 						const f = await entry.getFile();
+						const mimeType = f.type || (isImg ? getImageMimeType(name) : (isDocBin ? getDocumentMimeType(name) : "text/plain"));
 						let content;
-						if (isImg) {
+						if (isBin) {
 							const buf = await f.arrayBuffer();
-							content = new Blob([buf], { type: f.type || getImageMimeType(name) });
+							content = new Blob([buf], { type: mimeType });
 						} else {
 							content = await f.text();
 						}
@@ -2703,8 +2744,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 							id: matchedExisting?.id || uid("file"),
 							name,
 							type: "file",
-							isBinary: isImg,
-							mimeType: f.type || (isImg ? getImageMimeType(name) : "text/plain"),
+							isBinary: isBin,
+							mimeType,
 							content,
 							_diskContent: content
 						});
@@ -3199,9 +3240,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 				const fname = parts.pop();
 				if (!fname) return;
 				const isImg = isImageFile(fname);
+				const isDocBin = !isImg && isBinaryDocumentFile(fname);
+				const isBin = isImg || isDocBin;
+				const mimeType = isImg ? getImageMimeType(fname) : (isDocBin ? getDocumentMimeType(fname) : "text/plain");
 				let content;
-				if (isImg) {
-					content = await entry.async("blob");
+				if (isBin) {
+					const rawBlob = await entry.async("blob");
+					content = new Blob([rawBlob], { type: mimeType });
 				} else {
 					content = await entry.async("string");
 				}
@@ -3213,8 +3258,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 					name: safeName,
 					type: "file",
 					content,
-					isBinary: isImg,
-					mimeType: isImg ? getImageMimeType(fname) : "text/plain"
+					isBinary: isBin,
+					mimeType
 				});
 			}));
 
@@ -3227,6 +3272,79 @@ document.addEventListener("DOMContentLoaded", async () => {
 			showAlertModal("Import Failed", "The selected file is not a valid ZIP archive: " + (err.message || err));
 		} finally {
 			event.target.value = "";
+		}
+	};
+
+	async function importUploadedFiles(fileList, targetFolderId = null) {
+		const rawFiles = Array.from(fileList || []);
+		if (!rawFiles.length) return;
+		await autoSaveCurrentFile();
+		let targetArr = files;
+		if (targetFolderId) {
+			const folderNode = findNode(files, targetFolderId);
+			if (folderNode && folderNode.type === "folder") {
+				folderNode.isOpen = true;
+				folderNode.children = folderNode.children || [];
+				targetArr = folderNode.children;
+			}
+		} else if (selectedId) {
+			const selNode = findNode(files, selectedId);
+			if (selNode && selNode.type === "folder") {
+				selNode.isOpen = true;
+				selNode.children = selNode.children || [];
+				targetArr = selNode.children;
+			}
+		}
+		let lastOpenedId = null;
+		for (const f of rawFiles) {
+			const fname = (f.name || "").trim();
+			if (!fname) continue;
+			const isImg = isImageFile(fname);
+			const isDocBin = !isImg && isBinaryDocumentFile(fname);
+			const isBin = isImg || isDocBin;
+			const mimeType = f.type || (isImg ? getImageMimeType(fname) : (isDocBin ? getDocumentMimeType(fname) : "text/plain"));
+			let content;
+			if (isBin) {
+				const buf = await f.arrayBuffer();
+				content = new Blob([buf], { type: mimeType });
+			} else {
+				content = await f.text();
+			}
+			const safeName = uniqueNodeName(targetArr, fname);
+			const newNode = {
+				id: uid("file"),
+				name: safeName,
+				type: "file",
+				content,
+				isBinary: isBin,
+				mimeType
+			};
+			targetArr.push(newNode);
+			if (!openTabs.includes(newNode.id)) openTabs.push(newNode.id);
+			lastOpenedId = newNode.id;
+		}
+		if (lastOpenedId) {
+			selectedId = lastOpenedId;
+			const ws = workspaces.find(w => w.id === activeWsId);
+			if (ws) {
+				ws.fileCount = countAllFiles(files);
+				saveWorkspaceMeta();
+			}
+			persistCurrent();
+			render();
+			await loadFile();
+			syncWorkspace();
+		}
+	}
+
+	window.handleImportFiles = async function (event) {
+		try {
+			await importUploadedFiles(event?.target?.files);
+		} catch (err) {
+			console.error("Failed to import files:", err);
+			showAlertModal("Import Failed", err?.message || "Could not import selected files.");
+		} finally {
+			if (event?.target) event.target.value = "";
 		}
 	};
 
@@ -3618,6 +3736,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 			const el = document.createElement("div");
 			el.className = "file-item" + (node.id === selectedId ? " active" : "");
 			el.setAttribute("data-id", node.id);
+			if (node.type === "file") {
+				el.setAttribute("data-ext", (node.name.split(".").pop() || "").toLowerCase());
+			}
 			el.setAttribute("tabindex", "0");
 			el.setAttribute("role", "treeitem");
 			el.draggable = true;
@@ -3628,7 +3749,16 @@ document.addEventListener("DOMContentLoaded", async () => {
 			el.ondragend = () => { el.classList.remove("dragging"); draggedId = null; };
 			el.ondragover = (e) => { e.preventDefault(); if (draggedId !== node.id) el.classList.add("drag-over"); };
 			el.ondragleave = () => el.classList.remove("drag-over");
-			el.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); el.classList.remove("drag-over"); if (draggedId) moveNode(draggedId, node.id); };
+			el.ondrop = async (e) => {
+				e.preventDefault();
+				e.stopPropagation();
+				el.classList.remove("drag-over");
+				if (e.dataTransfer?.files?.length) {
+					await importUploadedFiles(e.dataTransfer.files, node.type === "folder" ? node.id : null);
+					return;
+				}
+				if (draggedId) moveNode(draggedId, node.id);
+			};
 
 			// Icon
 			const icon = document.createElement("span");
@@ -3723,6 +3853,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 			tsx: "file-code", html: "file-code", css: "file-code", json: "braces", yaml: "file-code",
 			yml: "file-code", toml: "file-code", py: "file-code", go: "file-code", sh: "terminal",
 			bash: "terminal", sql: "database",
+			pdf: "file-text", doc: "file-text", docx: "file-text", odt: "file-text", rtf: "file-text",
+			xls: "table", xlsx: "table", ods: "table", csv: "table", tsv: "table",
+			ppt: "presentation", pptx: "presentation", odp: "presentation",
+			mp3: "music", wav: "music", ogg: "music", m4a: "music", flac: "music",
+			mp4: "film", webm: "film", mov: "film",
 			png: "image", jpg: "image", jpeg: "image", webp: "image", gif: "image", svg: "image",
 			bmp: "image", ico: "image", avif: "image"
 		};
@@ -4389,10 +4524,17 @@ document.addEventListener("DOMContentLoaded", async () => {
 		isInitEditor = true;
 
 		const imgViewer = document.getElementById("imageViewerWrapper");
+		const docViewer = document.getElementById("docViewerWrapper");
 
 		if (file) {
 			const isImg = isImageFile(file.name);
-			const isMarkdown = !isImg && isMarkdownFile(file.name);
+			const isDoc = !isImg && isActiveDocumentView(file);
+			const isMarkdown = !isImg && !isDoc && isMarkdownFile(file.name);
+
+			if (!isDoc) {
+				docViewer?.classList.add("hidden");
+				window.KeepLocalViewer?.clearViewer?.();
+			}
 
 			if (isImg) {
 				hideEditorLoading();
@@ -4411,7 +4553,46 @@ document.addEventListener("DOMContentLoaded", async () => {
 				if (editorStatusSpan) editorStatusSpan.textContent = "Image Viewer";
 				if (cursorPosSpan) cursorPosSpan.textContent = file.name;
 				isInitEditor = false;
+				updateEditorModeUI();
 				updateBreadcrumbs();
+				return;
+			}
+
+			if (isDoc) {
+				hideEditorLoading();
+				if (modeSwitchGroup) modeSwitchGroup.classList.add("hidden");
+				if (textControlsGroup) textControlsGroup.classList.add("hidden");
+				if (modeBlockBtn) modeBlockBtn.disabled = true;
+				if (modePlainBtn) modePlainBtn.disabled = true;
+				if (editorEmptyState) editorEmptyState.classList.add("hidden");
+				editorjsWrapper?.classList.add("hidden");
+				plainWrapper?.classList.add("hidden");
+				if (imgViewer) imgViewer.classList.add("hidden");
+				if (docViewer) {
+					docViewer.classList.remove("hidden");
+					if (window.KeepLocalViewer?.renderDocument) {
+						await window.KeepLocalViewer.renderDocument(docViewer, file);
+						if (selectedId && selectedId !== file.id) return;
+					}
+				}
+				editorLoadedFileId = file.id;
+				const cat = getDocumentCategory(file.name);
+				const labels = {
+					pdf: "PDF Viewer",
+					word: "Document Viewer",
+					spreadsheet: "Spreadsheet Viewer",
+					presentation: "Presentation Viewer",
+					audio: "Audio Player",
+					video: "Video Player"
+				};
+				if (editorStatusSpan) editorStatusSpan.textContent = labels[cat] || "Document Viewer";
+				if (cursorPosSpan) cursorPosSpan.textContent = file.name;
+				isInitEditor = false;
+				updateEditorModeUI();
+				updateBreadcrumbs();
+				if (window.KeepLocalCollabManager && window.KeepLocalCollabManager.isActive() && typeof window.KeepLocalCollabManager.bindActiveFile === "function") {
+					window.KeepLocalCollabManager.bindActiveFile(file.id);
+				}
 				return;
 			}
 
@@ -4474,11 +4655,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 			}
 			editorLoadedFileId = file.id;
 			if (editorStatusSpan) editorStatusSpan.textContent = (editorMode === "block" && isMarkdown) ? "Block Mode" : "Raw Text";
+			updateEditorModeUI();
 			if (window.KeepLocalCollabManager && window.KeepLocalCollabManager.isActive() && typeof window.KeepLocalCollabManager.bindActiveFile === "function") {
 				window.KeepLocalCollabManager.bindActiveFile(file.id);
 			}
 		} else {
 			hideEditorLoading();
+			window.KeepLocalViewer?.clearViewer?.();
+			docViewer?.classList.add("hidden");
 			if (editorEmptyState) {
 				editorEmptyState.classList.remove("hidden");
 				if (window.lucide) window.lucide.createIcons();
@@ -4486,6 +4670,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 			editorjsWrapper?.classList.add("hidden");
 			plainWrapper?.classList.add("hidden");
 			imgViewer?.classList.add("hidden");
+			updateEditorModeUI();
 			if (modeSwitchGroup) modeSwitchGroup.classList.add("hidden");
 			if (textControlsGroup) textControlsGroup.classList.add("hidden");
 			if (modeBlockBtn) modeBlockBtn.disabled = true;
@@ -4517,9 +4702,33 @@ document.addEventListener("DOMContentLoaded", async () => {
 		window.__setEditorMode = (m) => { editorMode = m; };
 	}
 
+	window.toggleCsvTablePreview = async function () {
+		const file = findNode(files, selectedId) || findNode(files, editorLoadedFileId);
+		if (!file || file.type !== "file") return;
+		const ext = file.name.split(".").pop()?.toLowerCase();
+		if (ext !== "csv" && ext !== "tsv") return;
+		if (csvPreviewFileId === file.id) {
+			csvPreviewFileId = null;
+			window.KeepLocalViewer?.clearViewer?.();
+		} else {
+			if (isEffectivePlainMode(file)) {
+				const plainEditorEl = document.getElementById("plainEditor");
+				if (plainEditorEl && editorLoadedFileId === file.id) {
+					file.content = plainEditorEl.value;
+					saveState();
+				}
+			}
+			csvPreviewFileId = file.id;
+		}
+		await loadFile();
+	};
+
 	function isEffectivePlainMode(targetFile = null) {
-		if (editorMode === "plain") return true;
 		const f = targetFile || findNode(files, selectedId) || findNode(files, editorLoadedFileId);
+		if (f && f.type === "file" && isActiveDocumentView(f)) {
+			return false;
+		}
+		if (editorMode === "plain") return true;
 		if (f && f.type === "file" && !isImageFile(f.name) && !isMarkdownFile(f.name)) {
 			return true;
 		}
@@ -5035,7 +5244,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 		}
 	});
 	fileTreeEl.ondragover = (e) => e.preventDefault();
-	fileTreeEl.ondrop = () => { if (draggedId) moveNode(draggedId, null); };
+	fileTreeEl.ondrop = async (e) => {
+		e.preventDefault();
+		if (e.dataTransfer?.files?.length) {
+			await importUploadedFiles(e.dataTransfer.files);
+			return;
+		}
+		if (draggedId) moveNode(draggedId, null);
+	};
 
 	// ============================================================
 	// BEFOREUNLOAD FLUSH
@@ -5048,7 +5264,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 		const targetId = (findNode(files, selectedId)?.type === "file") ? selectedId : editorLoadedFileId;
 		if (targetId && editorTextarea) {
 			const f = findNode(files, targetId);
-			if (f?.type === "file" && !isImageFile(f.name) && !f.isBinary) {
+			if (f?.type === "file" && !isImageFile(f.name) && !isBinaryDocumentFile(f.name) && !f.isBinary) {
 				const isMarkdown = isMarkdownFile(f.name);
 				if (editorMode === "plain" || !isMarkdown) {
 					f.content = editorTextarea.value;
@@ -5164,6 +5380,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 		persistCurrent: () => persistCurrent(),
 		syncWorkspace: (immediate = false) => syncWorkspace(immediate),
 		loadFile: () => loadFile(),
+		exitCsvPreview: async () => {
+			csvPreviewFileId = null;
+			window.KeepLocalViewer?.clearViewer?.();
+			updateEditorModeUI();
+			await loadFile();
+		},
 		updateLineNumbers: () => updateLineNumbers(),
 		updateCodeHighlighting: () => updateCodeHighlighting(),
 		ensureActiveWorkspace: async () => {

@@ -280,13 +280,21 @@
                                 </button>
                                 <button type="button" class="overflow-menu-item"
                                     onclick="closeAllOverflowMenus(); document.getElementById('importInput').click();">
-                                    <i data-lucide="upload" size="13"></i>
+                                    <i data-lucide="archive" size="13"></i>
                                     <span>Import ZIP</span>
+                                </button>
+                                <button type="button" class="overflow-menu-item"
+                                    onclick="closeAllOverflowMenus(); document.getElementById('importFilesInput').click();">
+                                    <i data-lucide="file-up" size="13"></i>
+                                    <span>Import Files…</span>
                                 </button>
                             </div>
                         </div>
                         <input type="file" id="importInput" accept=".zip" style="display:none"
                             onchange="handleImport(event)">
+                        <input type="file" id="importFilesInput" multiple
+                            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.csv,.tsv,.md,.markdown,.txt,.json,.html,.css,.js,.ts,.py,.png,.jpg,.jpeg,.webp,.gif,.svg,.bmp,.ico,.avif,.mp3,.wav,.ogg,.m4a,.flac,.mp4,.webm,.mov"
+                            style="display:none" onchange="handleImportFiles(event)">
                     </div>
                 </div>
 
@@ -363,6 +371,10 @@
                         </button>
                     </div>
                     <div id="textControlsGroup" class="text-controls-group hidden">
+                        <button id="csvPreviewBtn" class="control-btn hidden" onclick="toggleCsvTablePreview()"
+                            title="Preview as Table">
+                            <i data-lucide="table" size="15"></i>
+                        </button>
                         <button class="control-btn" onclick="changeFontSize(-1)" title="Decrease Font Size">
                             <i data-lucide="minus" size="15"></i>
                         </button>
@@ -422,6 +434,16 @@
                     <div class="image-viewer-body">
                         <img id="imageViewerImg" class="image-viewer-img" alt="Preview" />
                     </div>
+                </div>
+                <div id="docViewerWrapper" class="doc-viewer-wrapper hidden">
+                    <div class="doc-viewer-toolbar">
+                        <div class="doc-viewer-meta">
+                            <span id="docViewerBadge" class="doc-viewer-badge">DOC</span>
+                            <span id="docViewerInfo" class="doc-viewer-info"></span>
+                        </div>
+                        <div id="docViewerControls" class="doc-viewer-controls"></div>
+                    </div>
+                    <div id="docViewerBody" class="doc-viewer-body"></div>
                 </div>
             </div>
 
@@ -787,6 +809,7 @@
 
     <script src="js/db.js"></script>
     <script src="js/markdown.js"></script>
+    <script src="js/viewer.js"></script>
     <script src="js/collab-bundle.js"></script>
     <script src="js/collab.js"></script>
     <script src="js/script.js"></script>

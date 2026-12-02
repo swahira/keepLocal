@@ -899,6 +899,59 @@
 		return ["webp", "png", "jpg", "jpeg", "gif", "svg", "bmp", "ico", "avif"].includes(ext);
 	}
 
+	const BINARY_DOCUMENT_MIMES = {
+		pdf: "application/pdf",
+		doc: "application/msword",
+		docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		xls: "application/vnd.ms-excel",
+		xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		ppt: "application/vnd.ms-powerpoint",
+		pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		odt: "application/vnd.oasis.opendocument.text",
+		ods: "application/vnd.oasis.opendocument.spreadsheet",
+		odp: "application/vnd.oasis.opendocument.presentation",
+		rtf: "application/rtf",
+		mp3: "audio/mpeg",
+		wav: "audio/wav",
+		ogg: "audio/ogg",
+		m4a: "audio/mp4",
+		flac: "audio/flac",
+		mp4: "video/mp4",
+		webm: "video/webm",
+		mov: "video/quicktime"
+	};
+
+	function getDocumentCategory(filename) {
+		if (!filename || typeof filename !== "string") return "";
+		const ext = filename.split(".").pop()?.toLowerCase();
+		if (ext === "pdf") return "pdf";
+		if (["doc", "docx", "odt", "rtf"].includes(ext)) return "word";
+		if (["xls", "xlsx", "ods", "csv", "tsv"].includes(ext)) return "spreadsheet";
+		if (["ppt", "pptx", "odp"].includes(ext)) return "presentation";
+		if (["mp3", "wav", "ogg", "m4a", "flac"].includes(ext)) return "audio";
+		if (["mp4", "webm", "mov"].includes(ext)) return "video";
+		return "";
+	}
+
+	function isBinaryDocumentFile(filename) {
+		if (!filename || typeof filename !== "string") return false;
+		const ext = filename.split(".").pop()?.toLowerCase();
+		return Boolean(ext && Object.prototype.hasOwnProperty.call(BINARY_DOCUMENT_MIMES, ext));
+	}
+
+	function isDocumentFile(filename) {
+		return getDocumentCategory(filename) !== "";
+	}
+
+	function getDocumentMimeType(filename) {
+		if (!filename || typeof filename !== "string") return "application/octet-stream";
+		const ext = filename.split(".").pop()?.toLowerCase();
+		if (ext && BINARY_DOCUMENT_MIMES[ext]) return BINARY_DOCUMENT_MIMES[ext];
+		if (ext === "csv") return "text/csv";
+		if (ext === "tsv") return "text/tab-separated-values";
+		return "application/octet-stream";
+	}
+
 	function cloneFileNode(node) {
 		if (!node || typeof node !== "object") return node;
 		const copy = { ...node };
@@ -929,8 +982,8 @@
 					if (!existing) {
 						targetArr.push(cloneFileNode(src));
 					} else {
-						const isSrcImg = !!(src.isBinary || isImg(src.name));
-						const isExistingImg = !!(existing.isBinary || isImg(existing.name));
+						const isSrcImg = !!(src.isBinary || isImg(src.name) || isBinaryDocumentFile(src.name));
+						const isExistingImg = !!(existing.isBinary || isImg(existing.name) || isBinaryDocumentFile(existing.name));
 
 						if (isSrcImg || isExistingImg) {
 							// For binary / image attachments, preserve valid content and prevent duplicate (local) files
@@ -1040,6 +1093,10 @@
 	const KeepLocalMarkdown = {
 		isMarkdownFile,
 		isImageFile,
+		isDocumentFile,
+		isBinaryDocumentFile,
+		getDocumentCategory,
+		getDocumentMimeType,
 		computeBlobHash,
 		areBlobsEqual,
 		cloneFileNode,

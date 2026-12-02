@@ -3,7 +3,7 @@
    Offline caching for local-first note taking (ARCH-01)
    ============================================================ */
 
-const CACHE_NAME = 'keeplocal-v28';
+const CACHE_NAME = 'keeplocal-v29';
 
 const STATIC_ASSETS = [
 	'./',
@@ -11,6 +11,7 @@ const STATIC_ASSETS = [
 	'css/styles.css',
 	'js/db.js',
 	'js/markdown.js',
+	'js/viewer.js',
 	'js/collab-bundle.js',
 	'js/collab.js',
 	'js/script.js',

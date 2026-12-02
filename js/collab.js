@@ -43,11 +43,11 @@
 
 	function flattenCollabNotes(nodes, prefix = "", out = []) {
 		if (!Array.isArray(nodes)) return out;
-		const imgRe = /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i;
+		const binRe = /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif|pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|mp3|wav|ogg|m4a|flac|mp4|webm|mov)$/i;
 		for (const n of nodes) {
 			if (!n) continue;
 			if (n.type === "file") {
-				if (!n.isBinary && !imgRe.test(n.name || "")) {
+				if (!n.isBinary && !binRe.test(n.name || "")) {
 					out.push({
 						id: n.id,
 						name: n.name,
@@ -1201,7 +1201,7 @@
 			this._bindYTextObserver();
 			const api = global.KeepLocalAPI;
 			const f = api?.findNode ? api.findNode(fileId) : null;
-			if (f && f.type === "file" && this.yText.length === 0 && typeof f.content === "string" && f.content.length > 0) {
+			if (f && f.type === "file" && !f.isBinary && this.yText.length === 0 && typeof f.content === "string" && f.content.length > 0) {
 				this.ydoc.transact(() => {
 					this.yText.insert(0, f.content);
 				}, "local");
