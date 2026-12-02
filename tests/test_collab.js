@@ -216,7 +216,7 @@ assert.ok("blockIndex" in blockOffset && "charOffset" in blockOffset);
 console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 
 // 10. Multi-Peer Partial Mesh Gossip, Multi-Hop Sync, and Reload ClientId Deduplication
-(() => {
+(async () => {
 	const origJoin = collabLib.joinRoomTorrent;
 	const rooms = new Map(); // peerId -> mock room controller
 
@@ -344,7 +344,164 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	p1.destroy(); p2.destroy(); p3.destroy(); p3b.destroy();
 	collabLib.joinRoomTorrent = origJoin;
 	console.log("✓ Multi-peer NAT gossip, multi-hop Yjs sync, and reload clientId dedup passed");
-})();
 
-console.log("\nAll KeepLocal Collaboration tests passed successfully!");
+	// 11. Test Multi-Chunk Binary Image Transfer, Multi-Hop Relay & On-Demand Asset Request
+	const receivedByHost = [];
+	const receivedByCarol = [];
+	const receivedByDave = [];
+	const rooms2 = new Map();
+	let nextId2 = "";
+
+	function createMockRoom2(selfId) {
+		const actions = new Map();
+		let joinCbs = [];
+		const directNeighbors = new Set();
+		const room = {
+			makeAction(name) {
+				if (!actions.has(name)) actions.set(name, []);
+				return {
+					send(data, opts = {}) {
+						const targets = opts.target ? [opts.target] : Array.from(directNeighbors);
+						for (const tid of targets) {
+							const targetCtrl = rooms2.get(tid);
+							if (targetCtrl && targetCtrl.directNeighbors.has(selfId)) {
+								targetCtrl.deliver(name, JSON.parse(JSON.stringify(data)), selfId);
+							}
+						}
+						return Promise.resolve();
+					},
+					onMessage(cb) { actions.get(name).push(cb); }
+				};
+			},
+			onPeerJoin(cb) { joinCbs.push(cb); },
+			onPeerLeave() {},
+			getSelf() { return Promise.resolve({ peerId: selfId }); },
+			getPeers() {
+				const out = {};
+				for (const nid of directNeighbors) out[nid] = { direct: true };
+				return out;
+			},
+			leave() { return Promise.resolve(); }
+		};
+		const ctrl = {
+			selfId,
+			directNeighbors,
+			room,
+			deliver(actionName, data, fromPeerId) {
+				(actions.get(actionName) || []).forEach(cb => cb(data, { peerId: fromPeerId }));
+			},
+			triggerJoin(otherId) {
+				directNeighbors.add(otherId);
+				joinCbs.forEach(cb => cb(otherId));
+			}
+		};
+		rooms2.set(selfId, ctrl);
+		return ctrl;
+	}
+
+	const mockJoin2 = () => createMockRoom2(nextId2).room;
+	const docA = new Y.Doc();
+	const docB = new Y.Doc();
+	const docC = new Y.Doc();
+	const docD = new Y.Doc();
+
+	// 64KB synthetic image payload (> 2 chunks of 24KB)
+	const sampleImgBytes = new Uint8Array(64 * 1024);
+	for (let i = 0; i < sampleImgBytes.length; i++) sampleImgBytes[i] = (i * 7 + 13) & 0xff;
+	const hostAssetStore = new Map();
+
+	nextId2 = "a_host";
+	const pHost = new Provider("room-assets", docA, {
+		joinFn: mockJoin2,
+		userMeta: { name: "Host", color: "#10B981", isHost: true, clientId: "c_host" },
+		onAssetReceived: (asset) => {
+			receivedByHost.push(asset);
+			hostAssetStore.set(asset.key, asset);
+		},
+		onAssetRequest: ({ key }) => {
+			const hit = hostAssetStore.get(key);
+			return hit ? { meta: hit, bytes: hit.bytes } : null;
+		}
+	});
+	nextId2 = "b_bob";
+	const pBob = new Provider("room-assets", docB, {
+		joinFn: mockJoin2,
+		userMeta: { name: "Bob", color: "#3B82F6", isHost: false, clientId: "c_bob" }
+	});
+	nextId2 = "c_carol";
+	const pCarol = new Provider("room-assets", docC, {
+		joinFn: mockJoin2,
+		userMeta: { name: "Carol", color: "#8B5CF6", isHost: false, clientId: "c_carol" },
+		onAssetReceived: (asset) => receivedByCarol.push(asset)
+	});
+
+	rooms2.get("a_host").triggerJoin("b_bob");
+	rooms2.get("b_bob").triggerJoin("a_host");
+	rooms2.get("a_host").triggerJoin("c_carol");
+	rooms2.get("c_carol").triggerJoin("a_host");
+
+	await pBob.sendAsset({
+		key: "att:photo.webp",
+		nodeId: "n_img_1",
+		name: "photo.webp",
+		mimeType: "image/webp",
+		relPath: "attachments/photo.webp",
+		hash: "h64k"
+	}, sampleImgBytes, undefined, 3);
+
+	assert.strictEqual(receivedByHost.length, 1, "Host must cache relayed asset from Bob");
+	assert.strictEqual(receivedByCarol.length, 1, "Indirect peer Carol must receive full chunked image via Host relay");
+	assert.strictEqual(receivedByCarol[0].bytes.length, sampleImgBytes.length, "Reassembled byte length must match");
+	assert.strictEqual(Buffer.compare(Buffer.from(receivedByCarol[0].bytes), Buffer.from(sampleImgBytes)), 0, "Reassembled image bytes must be bit-identical");
+
+	// Late joiner Dave connects only to Host and requests the image on-demand
+	nextId2 = "d_dave";
+	const pDave = new Provider("room-assets", docD, {
+		joinFn: mockJoin2,
+		userMeta: { name: "Dave", color: "#F59E0B", isHost: false, clientId: "c_dave" },
+		onAssetReceived: (asset) => receivedByDave.push(asset)
+	});
+	rooms2.get("a_host").triggerJoin("d_dave");
+	rooms2.get("d_dave").triggerJoin("a_host");
+	pDave.requestAsset("att:photo.webp", "h64k");
+	await new Promise(r => setTimeout(r, 20));
+
+	assert.strictEqual(receivedByDave.length, 1, "Late joiner Dave must receive requested asset from Host");
+	assert.strictEqual(Buffer.compare(Buffer.from(receivedByDave[0].bytes), Buffer.from(sampleImgBytes)), 0, "On-demand asset bytes must match");
+	pHost.destroy(); pBob.destroy(); pCarol.destroy(); pDave.destroy();
+	console.log("✓ Chunked P2P image transfer, multi-hop relay & on-demand asset sync tests passed");
+
+	// 12. Test _hydrateTreeFromYDoc preserving local folder collapse state and binary Blob content
+	const mgr = global.KeepLocalCollabManager;
+	const origApi = global.KeepLocalAPI;
+	mgr.ydoc = new Y.Doc();
+	mgr._localAssetBytes = new Map();
+	const cachedPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	mgr._localAssetBytes.set("file:f_att_1", {
+		meta: { key: "file:f_att_1", nodeId: "f_att_1", name: "shot.png", mimeType: "image/png", hash: "png1" },
+		bytes: cachedPng
+	});
+	const localCollapsedFolder = { id: "fld_1", name: "Docs", type: "folder", isOpen: false, children: [] };
+	global.KeepLocalAPI = {
+		findNode: (id) => (id === "fld_1" ? localCollapsedFolder : null)
+	};
+	const remoteMetaTree = [
+		{ id: "fld_1", name: "Docs", type: "folder", isOpen: true, children: [] },
+		{ id: "fld_att", name: "attachments", type: "folder", isOpen: true, children: [
+			{ id: "f_att_1", name: "shot.png", type: "file", isBinary: true, mimeType: "image/png" }
+		] }
+	];
+	const hydratedTree = mgr._hydrateTreeFromYDoc(remoteMetaTree);
+	assert.strictEqual(hydratedTree[0].isOpen, false, "Remote tree sync must preserve local folder collapse state");
+	assert.ok(hydratedTree[1].children[0].content instanceof Blob, "Hydrated binary image node must retain Blob content");
+	assert.strictEqual(hydratedTree[1].children[0].content.size, cachedPng.length);
+	mgr.ydoc = null;
+	mgr._localAssetBytes.clear();
+	global.KeepLocalAPI = origApi;
+	console.log("✓ _hydrateTreeFromYDoc folder collapse preservation & binary Blob hydration tests passed");
+	console.log("\nAll KeepLocal Collaboration tests passed successfully!");
+})().catch((err) => {
+	console.error(err);
+	process.exit(1);
+});
 

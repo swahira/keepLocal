@@ -386,6 +386,10 @@ select:focus-visible {
 	background: var(--bg-tertiary);
 }
 
+.icon-btn.is-dimmed {
+	opacity: 0.45;
+}
+
 .more-menu-wrap {
 	position: relative;
 	display: inline-flex;

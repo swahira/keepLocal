@@ -1944,6 +1944,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 									} catch (_) { }
 								}
 							}
+							if (window.KeepLocalCollabManager && window.KeepLocalCollabManager.isActive()) {
+								window.KeepLocalCollabManager.shareAttachment(child, `attachments/${child.name}`);
+							}
 							return `attachments/${child.name}`;
 						}
 					}
@@ -1989,6 +1992,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 		render();
 		if (workspaceHandle) {
 			syncWorkspace();
+		}
+		if (window.KeepLocalCollabManager && window.KeepLocalCollabManager.isActive()) {
+			window.KeepLocalCollabManager.shareAttachment(fileNode, `attachments/${safeName}`);
 		}
 
 		return `attachments/${safeName}`;
@@ -2975,6 +2981,47 @@ document.addEventListener("DOMContentLoaded", async () => {
 		syncWorkspace();
 	};
 
+	function hasOpenFolder(nodes) {
+		if (!Array.isArray(nodes)) return false;
+		for (const n of nodes) {
+			if (n && n.type === "folder") {
+				if (n.isOpen) return true;
+				if (hasOpenFolder(n.children)) return true;
+			}
+		}
+		return false;
+	}
+
+	function collapseFoldersRecursive(nodes) {
+		if (!Array.isArray(nodes)) return false;
+		let changed = false;
+		for (const n of nodes) {
+			if (!n || n.type !== "folder") continue;
+			if (n.isOpen) {
+				n.isOpen = false;
+				changed = true;
+			}
+			if (collapseFoldersRecursive(n.children)) changed = true;
+		}
+		return changed;
+	}
+
+	function updateCollapseFoldersBtnState() {
+		const btn = document.getElementById("collapseFoldersBtn");
+		if (!btn) return;
+		btn.classList.toggle("is-dimmed", !hasOpenFolder(files));
+	}
+
+	window.collapseAllFolders = function () {
+		const changed = collapseFoldersRecursive(files);
+		if (changed) {
+			persistCurrent();
+			render();
+		} else {
+			updateCollapseFoldersBtnState();
+		}
+	};
+
 	window.renameNode = function (id) {
 		render();
 		setTimeout(() => beginInlineRename(id), 30);
@@ -3266,6 +3313,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 			persistCurrent();
 			render();
 			syncWorkspace();
+			notifyCollabTreeChanged();
 			showAlertModal("Import complete", "Imported successfully.");
 		} catch (err) {
 			console.error("Failed to import ZIP:", err);
@@ -3296,6 +3344,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 			}
 		}
 		let lastOpenedId = null;
+		const importedBinaryNodes = [];
 		for (const f of rawFiles) {
 			const fname = (f.name || "").trim();
 			if (!fname) continue;
@@ -3320,6 +3369,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 				mimeType
 			};
 			targetArr.push(newNode);
+			if (isBin) importedBinaryNodes.push(newNode);
 			if (!openTabs.includes(newNode.id)) openTabs.push(newNode.id);
 			lastOpenedId = newNode.id;
 		}
@@ -3334,6 +3384,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 			render();
 			await loadFile();
 			syncWorkspace();
+			notifyCollabTreeChanged();
+			if (window.KeepLocalCollabManager && window.KeepLocalCollabManager.isActive() && window.KeepLocalCollabManager.getScope() === "workspace") {
+				for (const bn of importedBinaryNodes) {
+					const pathParts = getPath(bn.id).map(x => x.name);
+					window.KeepLocalCollabManager.shareAttachment(bn, pathParts.join("/") || bn.name);
+				}
+			}
 		}
 	}
 
@@ -3716,6 +3773,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 		}
 		renderTabs();
 		updateBreadcrumbs();
+		updateCollapseFoldersBtnState();
 		if (window.lucide) window.lucide.createIcons();
 	}
 
@@ -3793,6 +3851,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 				if (node.type === "folder") {
 					node.isOpen = !node.isOpen;
 					persistCurrent();
+					updateCollapseFoldersBtnState();
 					// In-place DOM toggle without full tree re-render
 					const iconWrap = el.querySelector(".icon");
 					if (iconWrap && window.lucide) {
@@ -3989,21 +4048,30 @@ document.addEventListener("DOMContentLoaded", async () => {
 		return d;
 	}
 
+	let editorRenderQueue = Promise.resolve();
+	function runEditorRender(taskFn) {
+		const next = editorRenderQueue.then(() => taskFn(), () => taskFn());
+		editorRenderQueue = next.catch(() => {});
+		return next;
+	}
+
 	async function initOrUpdateEditorJs(content) {
-		const blocks = textToBlocks(content);
-		if (editorInstance) {
-			try {
-				await editorInstance.isReady;
-				await editorInstance.render({ blocks });
-				applyBlockTightFlags(blocks);
-				return;
-			} catch (e) {
-				try { editorInstance.destroy(); } catch (_) { }
-				editorInstance = null;
+		return runEditorRender(async () => {
+			const blocks = textToBlocks(content);
+			if (editorInstance) {
+				try {
+					await editorInstance.isReady;
+					await editorInstance.render({ blocks });
+					applyBlockTightFlags(blocks);
+					return;
+				} catch (e) {
+					try { editorInstance.destroy(); } catch (_) { }
+					editorInstance = null;
+				}
 			}
-		}
-		await createEditorJsInstance(blocks);
-		applyBlockTightFlags(blocks);
+			await createEditorJsInstance(blocks);
+			applyBlockTightFlags(blocks);
+		});
 	}
 
 	async function createEditorJsInstance(blocks) {
@@ -4314,6 +4382,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 					this._servingResolvedUrl = true;
 					const container = super.render();
 					this._servingResolvedUrl = false;
+					if (container) {
+						container.dataset.origUrl = origUrl;
+					}
 
 					// Add error and timeout handling so image never spins forever
 					const attachErrorHandler = () => {
@@ -5366,6 +5437,69 @@ document.addEventListener("DOMContentLoaded", async () => {
 		}
 	});
 
+	async function refreshBrokenEditorImages(matchName = "", matchRelPath = "") {
+		if (!editorInstance || editorMode !== "block") return;
+		const activeF = selectedId ? findNode(files, selectedId) : findNode(files, editorLoadedFileId);
+		if (!activeF || activeF.type !== "file" || isImageFile(activeF.name) || isActiveDocumentView(activeF)) return;
+
+		const holder = document.getElementById("editorjs");
+		if (!holder) return;
+		const candidates = Array.from(holder.querySelectorAll(".ce-image-error-box, .ce-block [data-orig-url]"));
+		if (!candidates.length) return;
+
+		let shouldRerender = false;
+		const matchLower = (matchName || "").toLowerCase();
+		const relLower = (matchRelPath || "").toLowerCase();
+
+		for (const el of candidates) {
+			const blockWrap = el.classList.contains("ce-image-error-box")
+				? (el.closest("[data-orig-url]") || el.closest(".ce-block"))
+				: el;
+			const origUrl = blockWrap?.dataset?.origUrl || el.querySelector?.("code")?.textContent?.trim() || "";
+			if (!origUrl) continue;
+
+			const imgEl = blockWrap?.querySelector?.("img");
+			const hasWorkingImg = !!(imgEl && imgEl.getAttribute("src") && !blockWrap.querySelector(".ce-image-error-box") && imgEl.complete && imgEl.naturalWidth > 0);
+			if (hasWorkingImg) continue;
+
+			const resolved = resolveAttachmentUrl(origUrl);
+			if (resolved) {
+				shouldRerender = true;
+				break;
+			}
+			const leaf = (origUrl.split(/[\\/]/).pop() || "").split("?")[0].split("#")[0].toLowerCase();
+			if ((matchLower && leaf === matchLower) || (relLower && origUrl.toLowerCase().includes(relLower))) {
+				if (resolveAttachmentUrl(`attachments/${matchName}`)) {
+					shouldRerender = true;
+					break;
+				}
+			}
+		}
+
+		if (!shouldRerender) return;
+		return runEditorRender(async () => {
+			if (!editorInstance || editorMode !== "block") return;
+			const curHolder = document.getElementById("editorjs");
+			if (!curHolder || !curHolder.querySelector(".ce-image-error-box")) return;
+			const collabMgr = window.KeepLocalCollabManager;
+			const wasApplying = collabMgr ? collabMgr.isApplyingRemote : false;
+			if (collabMgr) collabMgr.isApplyingRemote = true;
+			try {
+				await editorInstance.isReady;
+				const latestFile = selectedId ? findNode(files, selectedId) : findNode(files, editorLoadedFileId);
+				const newBlocks = KeepLocalMarkdown.textToBlocks(latestFile?.content || "");
+				await editorInstance.render({ blocks: newBlocks });
+				applyBlockTightFlags(newBlocks);
+			} catch (err) {
+				console.warn("[KeepLocal] Error refreshing healed editor images:", err);
+			} finally {
+				if (collabMgr) {
+					setTimeout(() => { collabMgr.isApplyingRemote = wasApplying; }, 250);
+				}
+			}
+		});
+	}
+
 	// ============================================================
 	// KEEPLOCAL PUBLIC API (Collaboration & Extensibility Hook)
 	// ============================================================
@@ -5375,6 +5509,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 		getFiles: () => files,
 		getEditorMode: () => (isEffectivePlainMode() ? "plain" : "block"),
 		getEditorInstance: () => editorInstance,
+		runEditorRender: (fn) => runEditorRender(fn),
 		getEditorTextarea: () => editorTextarea,
 		findNode: (id) => findNode(files, id),
 		persistCurrent: () => persistCurrent(),
@@ -5574,6 +5709,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 		},
 		setFileTree: async (newFiles, options = {}) => {
 			if (!Array.isArray(newFiles)) return;
+			const prevActive = selectedId ? findNode(files, selectedId) : null;
+			const prevContent = (prevActive && prevActive.type === "file" && !prevActive.isBinary) ? (prevActive.content || "") : null;
 			files = newFiles;
 			if (activeWsId) {
 				const ws = workspaces.find(w => w.id === activeWsId);
@@ -5599,8 +5736,79 @@ document.addEventListener("DOMContentLoaded", async () => {
 			render();
 			if (options.reloadActiveFile && selectedId) {
 				await loadFile();
+			} else if (selectedId) {
+				const nextActive = findNode(files, selectedId);
+				if (nextActive && nextActive.type === "file" && !nextActive.isBinary && prevContent !== null && (nextActive.content || "") !== prevContent && !isLocalUserEditing) {
+					await loadFile();
+				} else {
+					await refreshBrokenEditorImages();
+				}
 			}
 		},
+		receiveCollabAttachment: async ({ nodeId, name, mimeType, relPath, blob, hash }) => {
+			if (!blob || (!name && !nodeId)) return null;
+			const cleanName = (name || "image.webp").trim();
+			let targetNode = nodeId ? findNode(files, nodeId) : null;
+			const isAttFolderTarget = !relPath || /^attachments\//i.test(String(relPath).replace(/^\.?\//, "")) || window.KeepLocalCollabManager?.getScope?.() === "note";
+
+			if (!targetNode && isAttFolderTarget) {
+				const folder = getOrCreateAttachmentsFolder();
+				targetNode = folder.children?.find(c => c.type === "file" && c.name.toLowerCase() === cleanName.toLowerCase()) || null;
+				if (!targetNode) {
+					targetNode = {
+						id: nodeId || uid("file"),
+						name: cleanName,
+						type: "file",
+						isBinary: true,
+						mimeType: mimeType || getImageMimeType(cleanName),
+						content: blob,
+						size: blob.size,
+						_hash: hash || null
+					};
+					folder.children = folder.children || [];
+					folder.children.push(targetNode);
+				}
+			}
+
+			if (targetNode && targetNode.type === "file") {
+				targetNode.content = blob;
+				targetNode.isBinary = true;
+				if (mimeType) targetNode.mimeType = mimeType;
+				targetNode.size = blob.size;
+				if (hash) targetNode._hash = hash;
+
+				if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+					try {
+						const prevUrl = attachmentBlobUrlMap.get(targetNode.id);
+						if (prevUrl && prevUrl.startsWith("blob:")) {
+							try { URL.revokeObjectURL(prevUrl); } catch (_) { }
+						}
+						const blobUrl = URL.createObjectURL(blob);
+						attachmentBlobUrlMap.set(targetNode.id, blobUrl);
+						attachmentBlobUrlMap.set(`attachments/${targetNode.name}`, blobUrl);
+						attachmentBlobUrlMap.set(`./attachments/${targetNode.name}`, blobUrl);
+						attachmentBlobUrlMap.set(`/attachments/${targetNode.name}`, blobUrl);
+						attachmentBlobUrlMap.set(targetNode.name, blobUrl);
+						if (relPath) {
+							attachmentBlobUrlMap.set(relPath, blobUrl);
+						}
+					} catch (_) { }
+				}
+
+				persistCurrent();
+				render();
+				if (workspaceHandle) syncWorkspace();
+				if (selectedId === targetNode.id || editorLoadedFileId === targetNode.id) {
+					await loadFile();
+				} else {
+					await refreshBrokenEditorImages(targetNode.name, relPath);
+				}
+				return targetNode;
+			}
+			return null;
+		},
+		refreshBrokenEditorImages: (matchName = "", matchRelPath = "") => refreshBrokenEditorImages(matchName, matchRelPath),
+		collapseAllFolders: () => window.collapseAllFolders?.(),
 		getEditorContainer: () => document.querySelector(".editor-container"),
 		getCursorOverlay: () => document.getElementById("collabCursorOverlay"),
 		applyBlockTightFlags: (blocks) => applyBlockTightFlags(blocks),

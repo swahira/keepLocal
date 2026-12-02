@@ -180,6 +180,116 @@
 		return Math.max(0, newPos);
 	}
 
+	const ASSET_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i;
+	const MAX_P2P_ASSET_BYTES = 15 * 1024 * 1024;
+	const P2P_ASSET_CHUNK_BYTES = 24 * 1024;
+
+	function uint8ToBase64(bytes) {
+		if (!bytes || !bytes.length) return "";
+		if (typeof Buffer !== "undefined") {
+			return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+		}
+		let bin = "";
+		const CHUNK = 0x8000;
+		for (let i = 0; i < bytes.length; i += CHUNK) {
+			const sub = bytes.subarray(i, Math.min(bytes.length, i + CHUNK));
+			bin += String.fromCharCode.apply(null, sub);
+		}
+		return btoa(bin);
+	}
+
+	function base64ToUint8(b64) {
+		if (!b64 || typeof b64 !== "string") return new Uint8Array(0);
+		if (typeof Buffer !== "undefined") {
+			const buf = Buffer.from(b64, "base64");
+			return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+		}
+		const bin = atob(b64);
+		const out = new Uint8Array(bin.length);
+		for (let i = 0; i < bin.length; i++) {
+			out[i] = bin.charCodeAt(i);
+		}
+		return out;
+	}
+
+	function computeAssetHash(bytes) {
+		if (!bytes || !bytes.length) return "0:0";
+		let h1 = 0x811c9dc5 >>> 0;
+		let h2 = 0x811c9dc5 >>> 0;
+		for (let i = 0; i < bytes.length; i++) {
+			const b = bytes[i];
+			h1 ^= b;
+			h1 = Math.imul(h1, 0x01000193) >>> 0;
+			if ((i & 1) === 0) {
+				h2 ^= b;
+				h2 = Math.imul(h2, 0x01000193) >>> 0;
+			}
+		}
+		return `${bytes.length}:${h1.toString(16)}_${h2.toString(16)}`;
+	}
+
+	async function contentToUint8Array(content) {
+		if (!content) return null;
+		if (content instanceof Uint8Array) return content;
+		if (typeof ArrayBuffer !== "undefined") {
+			if (content instanceof ArrayBuffer) return new Uint8Array(content);
+			if (ArrayBuffer.isView(content)) return new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
+		}
+		if (typeof Blob !== "undefined" && content instanceof Blob) {
+			if (typeof content.arrayBuffer === "function") {
+				return new Uint8Array(await content.arrayBuffer());
+			}
+		}
+		if (typeof content === "string") {
+			if (content.startsWith("data:")) {
+				const idx = content.indexOf("base64,");
+				if (idx !== -1) return base64ToUint8(content.slice(idx + 7));
+			}
+			if (/^[A-Za-z0-9+/=]{16,}$/.test(content)) {
+				try {
+					return base64ToUint8(content);
+				} catch (_) { return null; }
+			}
+		}
+		return null;
+	}
+
+	function extractReferencedAssetNames(markdownText) {
+		if (!markdownText || typeof markdownText !== "string") return [];
+		const names = new Set();
+		const pushUrl = (raw) => {
+			if (!raw) return;
+			let clean = String(raw).trim().replace(/^<|>$/g, "");
+			if (/^https?:\/\//i.test(clean)) {
+				const attMatch = clean.match(/\/attachments\/([^/?#]+)/i);
+				if (!attMatch) return;
+				clean = attMatch[1];
+			} else if (/^data:/i.test(clean)) {
+				return;
+			}
+			const parts = clean.split(/[\\/]/);
+			const leaf = (parts[parts.length - 1] || "").split("?")[0].split("#")[0].trim();
+			if (!leaf) return;
+			try {
+				names.add(decodeURIComponent(leaf));
+			} catch (_) {
+				names.add(leaf);
+			}
+		};
+		const mdRe = /!\[[^\]]*\]\(([^)\n]+)\)/g;
+		let m;
+		while ((m = mdRe.exec(markdownText)) !== null) {
+			const inner = m[1].trim();
+			const urlPart = inner.startsWith("<") ? inner.slice(1, inner.indexOf(">") > -1 ? inner.indexOf(">") : inner.length) : inner.split(/\s+/)[0];
+			pushUrl(urlPart);
+		}
+		const imgTagRe = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+		while ((m = imgTagRe.exec(markdownText)) !== null) {
+			pushUrl(m[1] || m[2] || "");
+		}
+		return Array.from(names);
+	}
+
 	/**
 	 * Adapts Trystero's makeAction to provide a consistent send(data, targetPeerId)
 	 * and on(callback) interface across both modern (object) and legacy (array) Trystero versions.
@@ -258,8 +368,11 @@
 			this.onPeersChange = options.onPeersChange || null;
 			this.onStatusChange = options.onStatusChange || null;
 			this.onSyncComplete = options.onSyncComplete || null;
+			this.onAssetRequest = options.onAssetRequest || null;
+			this.onAssetReceived = options.onAssetReceived || null;
 			this.getAwarenessExtra = options.getAwarenessExtra || null;
 			this.joinFn = options.joinFn || null;
+			this._incomingAssets = new Map();
 
 			this._initRoom();
 		}
@@ -395,9 +508,11 @@
 			// Register actions via bridge (supporting Trystero 0.27+ and legacy)
 			const syncAction = createActionBridge(this.room, "y-sync");
 			const awarenessAction = createActionBridge(this.room, "y-awareness");
+			const assetAction = createActionBridge(this.room, "y-asset");
 
 			this._sendSync = (data, targetPeerId) => syncAction.send(data, targetPeerId);
 			this._sendAwareness = (data, targetPeerId) => awarenessAction.send(data, targetPeerId);
+			this._sendAsset = (data, targetPeerId) => assetAction.send(data, targetPeerId);
 
 			const handlePeerConnected = (context) => {
 				if (this.isDestroyed) return;
@@ -625,6 +740,98 @@
 				if (this.onPeersChange) this.onPeersChange(this.getPeersList());
 			});
 
+			// Handle chunked P2P binary image / asset transfers (with multi-hop NAT relay)
+			assetAction.on(async (msg, peerId) => {
+				if (this.isDestroyed || !msg) return;
+				const actualPeerId = peerId || msg.senderPeerId || "";
+
+				if (msg.type === "asset-request") {
+					if (msg.reqId && this._recordSyncId("areq:" + msg.reqId)) return;
+					let found = null;
+					if (typeof this.onAssetRequest === "function") {
+						try {
+							found = await this.onAssetRequest({ key: msg.key, hash: msg.hash || "", peerId: actualPeerId });
+						} catch (_) { found = null; }
+					}
+					if (found && found.bytes && found.bytes.length > 0 && !this.isDestroyed) {
+						const relayHop = (typeof msg.hop === "number" && msg.hop > 0);
+						await this.sendAsset(found.meta || { key: msg.key }, found.bytes, relayHop ? undefined : actualPeerId, relayHop ? 3 : 1);
+						return;
+					}
+					const ttl = typeof msg.ttl === "number" ? msg.ttl : 0;
+					if (ttl > 1) {
+						const connectedIds = this.getConnectedPeerIds();
+						for (const otherId of connectedIds) {
+							if (otherId && otherId !== actualPeerId) {
+								this._sendAsset({ ...msg, ttl: ttl - 1, hop: (msg.hop || 0) + 1 }, otherId);
+							}
+						}
+					}
+					return;
+				}
+
+				if (msg.type === "asset-chunk") {
+					if (msg.msgId && this._recordSyncId("achk:" + msg.msgId)) return;
+					const total = Number(msg.total) || 0;
+					const index = Number(msg.index);
+					if (!msg.key || total <= 0 || total > 1024 || isNaN(index) || index < 0 || index >= total) return;
+
+					// Forward multi-hop to indirect mesh peers when requested
+					const ttl = typeof msg.ttl === "number" ? msg.ttl : 0;
+					if (ttl > 1) {
+						const connectedIds = this.getConnectedPeerIds();
+						for (const otherId of connectedIds) {
+							if (otherId && otherId !== actualPeerId) {
+								this._sendAsset({ ...msg, ttl: ttl - 1 }, otherId);
+							}
+						}
+					}
+
+					const transferKey = `${msg.key}::${msg.hash || total}`;
+					let entry = this._incomingAssets.get(transferKey);
+					if (!entry) {
+						entry = {
+							meta: {
+								key: msg.key,
+								nodeId: msg.nodeId || "",
+								name: msg.name || "attachment",
+								mimeType: msg.mimeType || "application/octet-stream",
+								relPath: msg.relPath || "",
+								hash: msg.hash || ""
+							},
+							chunks: new Array(total),
+							receivedCount: 0,
+							updatedAt: Date.now()
+						};
+						this._incomingAssets.set(transferKey, entry);
+					}
+					if (!entry.chunks[index]) {
+						entry.chunks[index] = base64ToUint8(msg.data || "");
+						entry.receivedCount++;
+						entry.updatedAt = Date.now();
+					}
+					if (entry.receivedCount === total) {
+						this._incomingAssets.delete(transferKey);
+						const totalLen = entry.chunks.reduce((acc, c) => acc + (c ? c.length : 0), 0);
+						const combined = new Uint8Array(totalLen);
+						let off = 0;
+						for (const c of entry.chunks) {
+							if (c && c.length) {
+								combined.set(c, off);
+								off += c.length;
+							}
+						}
+						if (typeof this.onAssetReceived === "function") {
+							try {
+								await this.onAssetReceived({ ...entry.meta, bytes: combined });
+							} catch (err) {
+								console.warn("[KeepLocalCollab] Error applying received asset:", err);
+							}
+						}
+					}
+				}
+			});
+
 			// Broadcast local doc mutations to peers with msgId for safe multi-hop relay
 			this._docUpdateHandler = (update, origin) => {
 				if (origin !== "remote" && !this.isDestroyed) {
@@ -673,6 +880,57 @@
 			this._sendAwareness(this._buildAwarenessPayload(extra), targetPeerId);
 		}
 
+		async sendAsset(meta, bytes, targetPeerId = undefined, ttl = 1) {
+			if (this.isDestroyed || !this._sendAsset || !meta || !meta.key) return;
+			if (!bytes || !bytes.length || bytes.length > MAX_P2P_ASSET_BYTES) return;
+			const connected = this.getConnectedPeerIds();
+			if (!targetPeerId && connected.length === 0) return;
+
+			const total = Math.max(1, Math.ceil(bytes.length / P2P_ASSET_CHUNK_BYTES));
+			const senderTag = this.userMeta.clientId || this.selfPeerId || "local";
+			for (let i = 0; i < total; i++) {
+				if (this.isDestroyed) return;
+				const start = i * P2P_ASSET_CHUNK_BYTES;
+				const slice = bytes.subarray(start, Math.min(bytes.length, start + P2P_ASSET_CHUNK_BYTES));
+				const msgId = `${senderTag}:${++this._syncSeq}`;
+				this._recordSyncId("achk:" + msgId);
+				await this._sendAsset({
+					type: "asset-chunk",
+					key: meta.key,
+					nodeId: meta.nodeId || "",
+					name: meta.name || "attachment",
+					mimeType: meta.mimeType || "application/octet-stream",
+					relPath: meta.relPath || "",
+					hash: meta.hash || "",
+					size: bytes.length,
+					index: i,
+					total,
+					data: uint8ToBase64(slice),
+					msgId,
+					ttl
+				}, targetPeerId);
+				if (total > 4 && (i + 1) % 4 === 0) {
+					await new Promise(r => setTimeout(r, 8));
+				}
+			}
+		}
+
+		requestAsset(key, hash = "") {
+			if (this.isDestroyed || !this._sendAsset || !key) return;
+			if (this.getConnectedPeerIds().length === 0) return;
+			const senderTag = this.userMeta.clientId || this.selfPeerId || "local";
+			const reqId = `${senderTag}:${++this._syncSeq}`;
+			this._recordSyncId("areq:" + reqId);
+			this._sendAsset({
+				type: "asset-request",
+				key,
+				hash,
+				reqId,
+				ttl: 3,
+				hop: 0
+			});
+		}
+
 		getPeerCount() {
 			if (this.isDestroyed) return 0;
 			const directCount = this.getConnectedPeerIds().length;
@@ -694,6 +952,7 @@
 			}
 			this._peerRetryTimers.clear();
 			this._seenSyncIds.clear();
+			this._incomingAssets.clear();
 			if (this.ydoc && this._docUpdateHandler) {
 				this.ydoc.off("update", this._docUpdateHandler);
 			}
@@ -744,6 +1003,9 @@
 			this._joinNameHint = "";
 			this._joinTimeoutTimer = null;
 			this._joinDocListener = null;
+			this._localAssetBytes = new Map();
+			this._pendingAssetRequests = new Map();
+			this._assetRetryTimers = new Map();
 
 			this._initCursorTracking();
 			this._bindModalEvents();
@@ -952,10 +1214,17 @@
 			this._bindYTextObserver();
 			this._bindWorkspaceObserver();
 			this._bindMetaObserver();
+			this._bindAssetsObserver();
 			this._bindYDocPersistence();
 			this._updateUIState();
 			this._updateUrlHash();
 			this._saveSessionState(password);
+			if (this.activeScope === "workspace") {
+				this._seedWorkspaceAssets(api?.getFiles() || []);
+			} else {
+				const curFile = api?.findNode ? api.findNode(this.activeFileId) : api?.getActiveFile?.();
+				this._seedNoteReferencedAssets(curFile?.content || "", api?.getFiles() || []);
+			}
 			if (this.provider) {
 				this.provider.broadcastAwareness(this._getAwarenessSnapshot({ clearCursor: true }));
 			}
@@ -1091,6 +1360,18 @@
 				}
 
 				this._bindYTextObserver();
+				this._bindAssetsObserver();
+				this._reconcileMissingAssets();
+				if (this.activeScope === "note" && this.yText) {
+					this._requestMissingMarkdownAssets(this.yText.toString());
+				}
+				// Catch up any remote edits that arrived while ensureCollabWorkspace/setFileTree awaited async DOM load
+				if (this.yText && this.activeFileId) {
+					const curF = api?.findNode ? api.findNode(this.activeFileId) : api?.getActiveFile?.();
+					if (curF && curF.type === "file" && !curF.isBinary && this.yText.toString() !== (curF.content || "")) {
+						await this._applyRemoteUpdate(null);
+					}
+				}
 				this._updateUrlHash();
 				this._saveSessionState(password);
 				if (this.provider) {
@@ -1161,12 +1442,34 @@
 			return nodes.map(n => {
 				if (!n) return null;
 				const copy = { ...n };
+				const localNode = api?.findNode ? api.findNode(copy.id) : null;
 				if (copy.type === "folder") {
+					if (localNode && localNode.type === "folder") {
+						copy.isOpen = !!localNode.isOpen;
+					}
 					copy.children = this._hydrateTreeFromYDoc(copy.children || []);
-				} else if (!copy.isBinary) {
+				} else if (copy.isBinary) {
+					const hasValidLocal = localNode && localNode.content && (
+						(typeof Blob !== "undefined" && localNode.content instanceof Blob) ||
+						(typeof ArrayBuffer !== "undefined" && (localNode.content instanceof ArrayBuffer || ArrayBuffer.isView(localNode.content))) ||
+						(typeof localNode.content === "string" && localNode.content.length > 0)
+					);
+					if (hasValidLocal) {
+						copy.content = localNode.content;
+						if (localNode.size) copy.size = localNode.size;
+						if (localNode._hash) copy._hash = localNode._hash;
+					} else {
+						const cached = this._localAssetBytes.get(`file:${copy.id}`)
+							|| (copy.name ? this._localAssetBytes.get(`att:${copy.name.toLowerCase()}`) : null);
+						if (cached && cached.bytes && typeof Blob !== "undefined") {
+							copy.content = new Blob([cached.bytes], { type: copy.mimeType || cached.meta?.mimeType || "application/octet-stream" });
+							copy.size = cached.bytes.length;
+							if (cached.meta?.hash) copy._hash = cached.meta.hash;
+						}
+					}
+				} else {
 					const yt = this.ydoc.getText(`content_${copy.id}`);
 					const ytStr = yt.toString();
-					const localNode = api?.findNode ? api.findNode(copy.id) : null;
 					copy.content = ytStr || (localNode && typeof localNode.content === "string" ? localNode.content : (copy.content || ""));
 				}
 				return copy;
@@ -1179,6 +1482,7 @@
 		syncFileTree(nodes) {
 			if (!this.isActive() || !this.ydoc || this.activeScope !== "workspace") return;
 			this._seedWorkspaceFileTexts(nodes);
+			this._seedWorkspaceAssets(nodes);
 			const filesMap = this.ydoc.getMap("files");
 			const serialized = JSON.stringify(this._serializeTreeMeta(nodes));
 			if (filesMap.get("tree") !== serialized) {
@@ -1194,17 +1498,28 @@
 		bindActiveFile(fileId) {
 			if (!this.isActive() || !this.ydoc || this.activeScope !== "workspace" || !fileId) return;
 			const changed = this.activeFileId !== fileId;
-			if (!changed && this.yText) return;
+			if (!changed && this.yText && this._boundYText === this.yText) {
+				const apiSame = global.KeepLocalAPI;
+				const fSame = apiSame?.findNode ? apiSame.findNode(fileId) : null;
+				if (fSame && fSame.type === "file" && !fSame.isBinary && this.yText.length > 0 && this.yText.toString() !== (fSame.content || "")) {
+					this._applyRemoteUpdate(null);
+				}
+				return;
+			}
 			this.activeFileId = fileId;
 			this._lastLocalCursor = null;
 			this.yText = this.ydoc.getText(`content_${fileId}`);
 			this._bindYTextObserver();
 			const api = global.KeepLocalAPI;
 			const f = api?.findNode ? api.findNode(fileId) : null;
-			if (f && f.type === "file" && !f.isBinary && this.yText.length === 0 && typeof f.content === "string" && f.content.length > 0) {
-				this.ydoc.transact(() => {
-					this.yText.insert(0, f.content);
-				}, "local");
+			if (f && f.type === "file" && !f.isBinary) {
+				if (this.yText.length === 0 && typeof f.content === "string" && f.content.length > 0) {
+					this.ydoc.transact(() => {
+						this.yText.insert(0, f.content);
+					}, "local");
+				} else if (this.yText.length > 0 && this.yText.toString() !== (f.content || "")) {
+					this._applyRemoteUpdate(null);
+				}
 			}
 			if (this.provider) {
 				this.provider.broadcastAwareness(this._getAwarenessSnapshot({ clearCursor: true }));
@@ -1230,8 +1545,331 @@
 				onStatusChange: (status, detail) => this._renderStatus(status, detail),
 				onSyncComplete: () => {
 					console.log("[KeepLocalCollab] Initial sync completed.");
-				}
+					this._reconcileMissingAssets();
+					if (this.activeScope === "note" && this.yText) {
+						this._requestMissingMarkdownAssets(this.yText.toString());
+					}
+				},
+				onAssetRequest: ({ key, hash }) => this._findLocalAssetForTransfer(key, hash),
+				onAssetReceived: (asset) => this._handleRemoteAssetReceived(asset)
 			});
+		}
+
+		_bindAssetsObserver() {
+			if (!this.ydoc) return;
+			const assetsMap = this.ydoc.getMap("assets");
+			if (this._boundAssetsMap === assetsMap) return;
+			this._boundAssetsMap = assetsMap;
+			assetsMap.observe((_event, transaction) => {
+				if (transaction?.origin === "local") return;
+				this._reconcileMissingAssets();
+			});
+		}
+
+		_makeAssetKey(fileNode, relPath = "", folderPrefix = "") {
+			const cleanRel = String(relPath || "").replace(/^\.?\//, "");
+			if (
+				/^attachments\//i.test(cleanRel) ||
+				folderPrefix.toLowerCase() === "attachments" ||
+				this.activeScope === "note"
+			) {
+				return `att:${String(fileNode.name || "").toLowerCase()}`;
+			}
+			return `file:${fileNode.id}`;
+		}
+
+		async _seedWorkspaceAssets(nodes, prefix = "") {
+			if (!this.isActive() || !this.ydoc || !Array.isArray(nodes)) return;
+			const assetsMap = this.ydoc.getMap("assets");
+			const updates = [];
+
+			const walk = async (list, curPrefix) => {
+				for (const n of list) {
+					if (!n) continue;
+					if (n.type === "folder" && Array.isArray(n.children)) {
+						const nextPrefix = curPrefix ? `${curPrefix}/${n.name}` : n.name;
+						await walk(n.children, nextPrefix);
+					} else if (n.type === "file" && (n.isBinary || ASSET_IMAGE_EXT_RE.test(n.name || "")) && n.content) {
+						const bytes = await contentToUint8Array(n.content);
+						if (!bytes || !bytes.length || bytes.length > MAX_P2P_ASSET_BYTES) continue;
+						const hash = computeAssetHash(bytes);
+						const relPath = curPrefix ? `${curPrefix}/${n.name}` : n.name;
+						const key = this._makeAssetKey(n, relPath, curPrefix);
+						const meta = {
+							key,
+							nodeId: n.id,
+							name: n.name,
+							mimeType: n.mimeType || "application/octet-stream",
+							relPath,
+							size: bytes.length,
+							hash
+						};
+						this._localAssetBytes.set(key, { meta, bytes });
+						if (curPrefix.toLowerCase() === "attachments" || ASSET_IMAGE_EXT_RE.test(n.name || "")) {
+							this._localAssetBytes.set(`att:${String(n.name || "").toLowerCase()}`, { meta, bytes });
+						}
+						const json = JSON.stringify(meta);
+						if (assetsMap.get(key) !== json) {
+							updates.push([key, json]);
+						}
+					}
+				}
+			};
+
+			await walk(nodes, prefix);
+			if (updates.length > 0 && this.ydoc) {
+				this.ydoc.transact(() => {
+					for (const [k, v] of updates) {
+						assetsMap.set(k, v);
+					}
+				}, "local");
+			}
+		}
+
+		async _seedNoteReferencedAssets(markdownText, filesTree) {
+			if (!this.isActive() || !this.ydoc || !Array.isArray(filesTree)) return;
+			const referencedNames = extractReferencedAssetNames(markdownText);
+			if (!referencedNames.length) return;
+
+			const findByLeaf = (leafName) => {
+				const lower = leafName.toLowerCase();
+				const attFolder = filesTree.find(n => n.type === "folder" && n.name.toLowerCase() === "attachments");
+				if (attFolder?.children) {
+					const hit = attFolder.children.find(c => c.type === "file" && c.name.toLowerCase() === lower);
+					if (hit) return { node: hit, relPath: `attachments/${hit.name}` };
+				}
+				const stack = [...filesTree];
+				while (stack.length) {
+					const cur = stack.shift();
+					if (!cur) continue;
+					if (cur.type === "file" && cur.name.toLowerCase() === lower) {
+						return { node: cur, relPath: `attachments/${cur.name}` };
+					}
+					if (cur.type === "folder" && Array.isArray(cur.children)) {
+						stack.push(...cur.children);
+					}
+				}
+				return null;
+			};
+
+			for (const name of referencedNames) {
+				const match = findByLeaf(name);
+				if (match && match.node?.content) {
+					await this.shareAttachment(match.node, match.relPath, { pushChunks: false });
+				}
+			}
+		}
+
+		async shareAttachment(fileNode, relPath = "", options = {}) {
+			if (!this.isActive() || !this.ydoc || !fileNode) return;
+			const bytes = await contentToUint8Array(fileNode.content);
+			if (!bytes || !bytes.length || bytes.length > MAX_P2P_ASSET_BYTES) return;
+			const hash = computeAssetHash(bytes);
+			if (!fileNode._hash) fileNode._hash = hash;
+
+			const cleanRel = String(relPath || fileNode.name || "").replace(/^\.?\//, "");
+			const key = this._makeAssetKey(fileNode, cleanRel);
+			const meta = {
+				key,
+				nodeId: fileNode.id || "",
+				name: fileNode.name || "attachment",
+				mimeType: fileNode.mimeType || "application/octet-stream",
+				relPath: cleanRel,
+				size: bytes.length,
+				hash
+			};
+			this._localAssetBytes.set(key, { meta, bytes });
+			if (cleanRel.toLowerCase().startsWith("attachments/") || ASSET_IMAGE_EXT_RE.test(meta.name)) {
+				this._localAssetBytes.set(`att:${meta.name.toLowerCase()}`, { meta, bytes });
+			}
+
+			const assetsMap = this.ydoc.getMap("assets");
+			const json = JSON.stringify(meta);
+			if (assetsMap.get(key) !== json) {
+				this.ydoc.transact(() => {
+					assetsMap.set(key, json);
+				}, "local");
+			}
+
+			if (this.activeScope === "workspace") {
+				const api = global.KeepLocalAPI;
+				if (api?.getFiles) {
+					this.syncFileTree(api.getFiles());
+				}
+			}
+
+			if (options.pushChunks !== false && this.provider) {
+				await this.provider.sendAsset(meta, bytes, undefined, 3);
+			}
+		}
+
+		async _findLocalAssetForTransfer(key, expectedHash = "") {
+			const cached = this._localAssetBytes.get(key);
+			if (cached && cached.bytes && (!expectedHash || !cached.meta?.hash || cached.meta.hash === expectedHash)) {
+				return cached;
+			}
+			if (expectedHash) {
+				for (const entry of this._localAssetBytes.values()) {
+					if (entry?.meta?.hash === expectedHash && entry.bytes?.length) {
+						return entry;
+					}
+				}
+			}
+			const api = global.KeepLocalAPI;
+			const allFiles = api?.getFiles ? api.getFiles() : [];
+			const targetName = key.startsWith("att:") ? key.slice(4) : "";
+			const targetId = key.startsWith("file:") ? key.slice(5) : "";
+
+			const searchTree = (nodes) => {
+				for (const n of nodes) {
+					if (!n) continue;
+					if (n.type === "file" && n.content) {
+						if ((targetId && n.id === targetId) || (targetName && n.name.toLowerCase() === targetName.toLowerCase())) {
+							return n;
+						}
+					} else if (n.type === "folder" && Array.isArray(n.children)) {
+						const sub = searchTree(n.children);
+						if (sub) return sub;
+					}
+				}
+				return null;
+			};
+
+			const node = searchTree(allFiles);
+			if (node && node.content) {
+				const bytes = await contentToUint8Array(node.content);
+				if (bytes && bytes.length > 0 && bytes.length <= MAX_P2P_ASSET_BYTES) {
+					const hash = computeAssetHash(bytes);
+					const meta = {
+						key,
+						nodeId: node.id,
+						name: node.name,
+						mimeType: node.mimeType || "application/octet-stream",
+						relPath: targetName ? `attachments/${node.name}` : node.name,
+						size: bytes.length,
+						hash
+					};
+					const entry = { meta, bytes };
+					this._localAssetBytes.set(key, entry);
+					return entry;
+				}
+			}
+			return null;
+		}
+
+		async _reconcileMissingAssets() {
+			if (!this.isActive() || !this.ydoc || !this.provider) return;
+			const assetsMap = this.ydoc.getMap("assets");
+			const api = global.KeepLocalAPI;
+
+			for (const [key, jsonStr] of assetsMap.entries()) {
+				let meta = null;
+				try { meta = JSON.parse(jsonStr); } catch (_) { continue; }
+				if (!meta || !meta.key) continue;
+
+				const cached = this._localAssetBytes.get(key);
+				if (cached && cached.bytes && (!meta.hash || cached.meta?.hash === meta.hash)) {
+					if (api?.receiveCollabAttachment && typeof Blob !== "undefined") {
+						const existingNode = meta.nodeId && api.findNode ? api.findNode(meta.nodeId) : null;
+						if (existingNode && !existingNode.content) {
+							await api.receiveCollabAttachment({
+								nodeId: meta.nodeId,
+								name: meta.name,
+								mimeType: meta.mimeType,
+								relPath: meta.relPath,
+								blob: new Blob([cached.bytes], { type: meta.mimeType || "application/octet-stream" }),
+								hash: meta.hash
+							});
+						}
+					}
+					continue;
+				}
+
+				const localMatch = await this._findLocalAssetForTransfer(key, meta.hash);
+				if (localMatch && localMatch.bytes && (!meta.hash || localMatch.meta?.hash === meta.hash)) {
+					continue;
+				}
+
+				const now = Date.now();
+				const reqState = this._pendingAssetRequests.get(key) || { lastAt: 0, attempts: 0 };
+				if (now - reqState.lastAt < 1200 || reqState.attempts >= 4) continue;
+				reqState.lastAt = now;
+				reqState.attempts += 1;
+				this._pendingAssetRequests.set(key, reqState);
+
+				this.provider.requestAsset(key, meta.hash || "");
+
+				if (!this._assetRetryTimers.has(key)) {
+					const timer = setTimeout(() => {
+						this._assetRetryTimers.delete(key);
+						if (!this.isActive()) return;
+						const curCached = this._localAssetBytes.get(key);
+						if (!curCached) {
+							this._reconcileMissingAssets();
+						}
+					}, 2200);
+					if (timer && typeof timer.unref === "function") timer.unref();
+					this._assetRetryTimers.set(key, timer);
+				}
+			}
+		}
+
+		_requestMissingMarkdownAssets(markdownText) {
+			if (!this.isActive() || !this.provider || !markdownText) return;
+			const names = extractReferencedAssetNames(markdownText);
+			if (!names.length) return;
+			const api = global.KeepLocalAPI;
+			for (const name of names) {
+				const attKey = `att:${name.toLowerCase()}`;
+				if (this._localAssetBytes.has(attKey)) continue;
+				const hasUrl = typeof global.resolveAttachmentUrl === "function" && global.resolveAttachmentUrl(`attachments/${name}`);
+				if (hasUrl) continue;
+				const now = Date.now();
+				const reqState = this._pendingAssetRequests.get(attKey) || { lastAt: 0, attempts: 0 };
+				if (now - reqState.lastAt >= 1200 && reqState.attempts < 4) {
+					reqState.lastAt = now;
+					reqState.attempts += 1;
+					this._pendingAssetRequests.set(attKey, reqState);
+					this.provider.requestAsset(attKey, "");
+				}
+			}
+			void api;
+		}
+
+		async _handleRemoteAssetReceived(asset) {
+			if (!asset || !asset.bytes || !asset.bytes.length) return;
+			const meta = {
+				key: asset.key,
+				nodeId: asset.nodeId || "",
+				name: asset.name || "attachment",
+				mimeType: asset.mimeType || "application/octet-stream",
+				relPath: asset.relPath || "",
+				size: asset.bytes.length,
+				hash: asset.hash || computeAssetHash(asset.bytes)
+			};
+			this._localAssetBytes.set(asset.key, { meta, bytes: asset.bytes });
+			if (meta.relPath.toLowerCase().startsWith("attachments/") || ASSET_IMAGE_EXT_RE.test(meta.name)) {
+				this._localAssetBytes.set(`att:${meta.name.toLowerCase()}`, { meta, bytes: asset.bytes });
+			}
+			this._pendingAssetRequests.delete(asset.key);
+			const t = this._assetRetryTimers.get(asset.key);
+			if (t) {
+				clearTimeout(t);
+				this._assetRetryTimers.delete(asset.key);
+			}
+
+			const api = global.KeepLocalAPI;
+			if (api && typeof api.receiveCollabAttachment === "function" && typeof Blob !== "undefined") {
+				const blob = new Blob([asset.bytes], { type: meta.mimeType });
+				await api.receiveCollabAttachment({
+					nodeId: meta.nodeId,
+					name: meta.name,
+					mimeType: meta.mimeType,
+					relPath: meta.relPath,
+					blob,
+					hash: meta.hash
+				});
+			}
 		}
 
 		_getAwarenessSnapshot(opts = {}) {
@@ -1303,6 +1941,7 @@
 							autoSelectFirst: !hadActiveFile,
 							reloadActiveFile: !hadActiveFile
 						});
+						this._reconcileMissingAssets();
 					}
 				} catch (_) { }
 			});
@@ -1358,6 +1997,17 @@
 			}
 
 			this._bindYTextObserver();
+			this._bindAssetsObserver();
+			this._reconcileMissingAssets();
+			if (this.activeScope === "note" && this.yText) {
+				this._requestMissingMarkdownAssets(this.yText.toString());
+			}
+			if (this.yText && this.activeFileId) {
+				const curF = api?.findNode ? api.findNode(this.activeFileId) : api?.getActiveFile?.();
+				if (curF && curF.type === "file" && !curF.isBinary && this.yText.toString() !== (curF.content || "")) {
+					await this._applyRemoteUpdate(null);
+				}
+			}
 			this._updateUrlHash();
 			this._saveSessionState(this.activePassword);
 			if (this.provider) {
@@ -1425,6 +2075,9 @@
 				const textarea = api.getEditorTextarea ? api.getEditorTextarea() : document.getElementById("editor");
 				const editorInstance = api.getEditorInstance ? api.getEditorInstance() : window.editorInstance;
 
+				this._requestMissingMarkdownAssets(remoteContent);
+				this._reconcileMissingAssets();
+
 				if (editorMode === "plain" && textarea) {
 					const oldPos = textarea.selectionStart;
 					const newPos = adjustCursorPosition(oldPos, event ? event.delta : []);
@@ -1475,11 +2128,46 @@
 
 			const domBlocks = document.querySelectorAll("#editorjs .ce-block");
 
-			// If block count is identical, update block text in place without destroying DOM elements!
-			if (domBlocks.length === newBlocks.length && domBlocks.length > 0) {
+			// Determine if every block can be patched smoothly in place without changing block tool type or breaking images
+			let canPatchInPlace = domBlocks.length === newBlocks.length && domBlocks.length > 0;
+			if (canPatchInPlace) {
+				for (let i = 0; i < newBlocks.length; i++) {
+					const blockEl = domBlocks[i];
+					const nb = newBlocks[i];
+					if (nb.type === "paragraph") {
+						if (!blockEl.querySelector(".ce-paragraph")) { canPatchInPlace = false; break; }
+					} else if (nb.type === "header") {
+						if (!blockEl.querySelector(".ce-header")) { canPatchInPlace = false; break; }
+					} else if (nb.type === "code") {
+						if (!blockEl.querySelector(".ce-code__textarea")) { canPatchInPlace = false; break; }
+					} else if (nb.type === "image") {
+						const imgHolder = blockEl.querySelector("[data-orig-url]");
+						const renderedUrl = imgHolder?.dataset?.origUrl || "";
+						const hasErr = !!blockEl.querySelector(".ce-image-error-box");
+						if (hasErr || renderedUrl !== (nb.data?.url || "")) {
+							canPatchInPlace = false;
+							break;
+						}
+					} else {
+						canPatchInPlace = false;
+						break;
+					}
+				}
+			}
+
+			// If block layout & tool types match cleanly, update block text in place without destroying DOM elements
+			if (canPatchInPlace) {
 				for (let i = 0; i < newBlocks.length; i++) {
 					const blockEl = domBlocks[i];
 					const newBlock = newBlocks[i];
+					if (newBlock.type === "image") {
+						const cap = blockEl.querySelector(".image-tool__caption, [contenteditable='true']");
+						const newCap = newBlock.data?.caption || "";
+						if (cap && cap.innerHTML !== newCap && !(document.activeElement && blockEl.contains(document.activeElement))) {
+							cap.innerHTML = newCap;
+						}
+						continue;
+					}
 					const editable = blockEl.querySelector('[contenteditable="true"]');
 					const codeArea = blockEl.querySelector(".ce-code__textarea");
 
@@ -1527,9 +2215,17 @@
 					savedCharOffset = this._getCaretCharOffset(editable);
 				}
 
-				await editorInstance.render({ blocks: newBlocks });
-				if (global.KeepLocalAPI?.applyBlockTightFlags) {
-					global.KeepLocalAPI.applyBlockTightFlags(newBlocks);
+				const performRender = async () => {
+					await editorInstance.isReady;
+					await editorInstance.render({ blocks: newBlocks });
+					if (global.KeepLocalAPI?.applyBlockTightFlags) {
+						global.KeepLocalAPI.applyBlockTightFlags(newBlocks);
+					}
+				};
+				if (typeof global.KeepLocalAPI?.runEditorRender === "function") {
+					await global.KeepLocalAPI.runEditorRender(performRender);
+				} else {
+					await performRender();
 				}
 
 				if (savedBlockIdx >= 0) {
@@ -2008,6 +2704,13 @@
 			this.yText = null;
 			this._boundYText = null;
 			this._yTextObserverFn = null;
+			this._boundAssetsMap = null;
+			if (this._localAssetBytes) this._localAssetBytes.clear();
+			if (this._pendingAssetRequests) this._pendingAssetRequests.clear();
+			if (this._assetRetryTimers) {
+				for (const t of this._assetRetryTimers.values()) clearTimeout(t);
+				this._assetRetryTimers.clear();
+			}
 			this._endedNotified = false;
 			this._pendingMetaReconcile = false;
 			this._joinNameHint = "";
