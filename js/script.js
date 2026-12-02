@@ -5305,6 +5305,51 @@ document.addEventListener("DOMContentLoaded", async () => {
 			appShell.classList.remove("hidden");
 			return target;
 		},
+		reconcileCollabFile: async (tempFileId, realName, syncedContent = "", extraMeta = {}) => {
+			if (!realName) return tempFileId || null;
+			const targetWs = workspaces.find(w => w.id === activeWsId && w.isCollab);
+			if (targetWs) {
+				let changed = false;
+				if (targetWs.name !== realName) { targetWs.name = realName; changed = true; }
+				if (extraMeta.hostName && targetWs.sharedBy !== extraMeta.hostName) { targetWs.sharedBy = extraMeta.hostName; changed = true; }
+				if (changed) { saveWorkspaceMeta(); renderWorkspaceCards(); }
+			}
+
+			const existingReal = files.find(f => f.type === "file" && f.name === realName);
+			const tempNode = tempFileId ? findNode(files, tempFileId) : files.find(f => f.type === "file" && f.name === "Shared_Note.md");
+			let finalFile = null;
+
+			if (existingReal) {
+				existingReal.content = syncedContent;
+				if (tempNode && tempNode.id !== existingReal.id && tempNode.name === "Shared_Note.md") {
+					const idx = files.findIndex(f => f.id === tempNode.id);
+					if (idx !== -1) files.splice(idx, 1);
+					const tabIdx = openTabs.indexOf(tempNode.id);
+					if (tabIdx !== -1) openTabs.splice(tabIdx, 1);
+				}
+				finalFile = existingReal;
+			} else if (tempNode && tempNode.type === "file") {
+				tempNode.name = realName;
+				tempNode.content = syncedContent;
+				finalFile = tempNode;
+			} else if (window.KeepLocalAPI?.addFileWithContent) {
+				finalFile = await window.KeepLocalAPI.addFileWithContent(realName, syncedContent);
+			}
+
+			if (finalFile) {
+				selectedId = finalFile.id;
+				if (!openTabs.includes(finalFile.id)) openTabs.push(finalFile.id);
+				if (targetWs) {
+					targetWs.fileCount = countAllFiles(files);
+					saveWorkspaceMeta();
+				}
+				persistCurrent();
+				render();
+				await loadFile();
+				updateBreadcrumbs();
+			}
+			return finalFile ? finalFile.id : null;
+		},
 		setFileTree: async (newFiles, options = {}) => {
 			if (!Array.isArray(newFiles)) return;
 			files = newFiles;

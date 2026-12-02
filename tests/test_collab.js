@@ -215,5 +215,136 @@ assert.strictEqual(typeof blockOffset, "object");
 assert.ok("blockIndex" in blockOffset && "charOffset" in blockOffset);
 console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 
+// 10. Multi-Peer Partial Mesh Gossip, Multi-Hop Sync, and Reload ClientId Deduplication
+(() => {
+	const origJoin = collabLib.joinRoomTorrent;
+	const rooms = new Map(); // peerId -> mock room controller
+
+	function createMockRoom(selfId) {
+		const actions = new Map(); // actionName -> handlers
+		let joinCbs = [];
+		let leaveCbs = [];
+		const directNeighbors = new Set();
+
+		const room = {
+			makeAction(name) {
+				if (!actions.has(name)) actions.set(name, []);
+				return {
+					send(data, opts = {}) {
+						const targets = opts.target ? [opts.target] : Array.from(directNeighbors);
+						for (const tid of targets) {
+							const targetCtrl = rooms.get(tid);
+							if (targetCtrl && targetCtrl.directNeighbors.has(selfId)) {
+								targetCtrl.deliver(name, JSON.parse(JSON.stringify(data)), selfId);
+							}
+						}
+						return Promise.resolve();
+					},
+					onMessage(cb) {
+						actions.get(name).push(cb);
+					}
+				};
+			},
+			onPeerJoin(cb) { joinCbs.push(cb); },
+			onPeerLeave(cb) { leaveCbs.push(cb); },
+			getSelf() { return Promise.resolve({ peerId: selfId }); },
+			getPeers() {
+				const out = {};
+				for (const nid of directNeighbors) out[nid] = { direct: true };
+				return out;
+			},
+			leave() { return Promise.resolve(); }
+		};
+
+		const ctrl = {
+			selfId,
+			room,
+			directNeighbors,
+			deliver(actionName, data, fromPeerId) {
+				const cbs = actions.get(actionName) || [];
+				cbs.forEach(cb => cb(data, { peerId: fromPeerId }));
+			},
+			triggerJoin(otherId) {
+				directNeighbors.add(otherId);
+				joinCbs.forEach(cb => cb(otherId));
+			},
+			triggerLeave(otherId) {
+				directNeighbors.delete(otherId);
+				leaveCbs.forEach(cb => cb(otherId));
+			}
+		};
+		rooms.set(selfId, ctrl);
+		return ctrl;
+	}
+
+	let nextSelfId = "";
+	const mockJoinFn = () => createMockRoom(nextSelfId).room;
+	const Provider = global.KeepLocalCollab.Provider;
+
+	// Build 3-peer star topology: Host (p1) <-> Peer2 (p2), Host (p1) <-> Peer3 (p3).
+	// Peer2 and Peer3 have NO direct WebRTC connection (simulating strict NAT).
+	const doc1 = new Y.Doc();
+	const doc2 = new Y.Doc();
+	const doc3 = new Y.Doc();
+	doc1.getText("content").insert(0, "Hello");
+
+	nextSelfId = "p1";
+	const p1 = new Provider("room-mesh", doc1, {
+		joinFn: mockJoinFn,
+		userMeta: { name: "Host Alice", color: "#10B981", isHost: true, clientId: "c_alice" }
+	});
+	nextSelfId = "p2";
+	const p2 = new Provider("room-mesh", doc2, {
+		joinFn: mockJoinFn,
+		userMeta: { name: "Bob", color: "#3B82F6", isHost: false, clientId: "c_bob" }
+	});
+	nextSelfId = "p3";
+	const p3 = new Provider("room-mesh", doc3, {
+		joinFn: mockJoinFn,
+		userMeta: { name: "Carol", color: "#8B5CF6", isHost: false, clientId: "c_carol" }
+	});
+
+	// Connect Host <-> Bob
+	rooms.get("p1").triggerJoin("p2");
+	rooms.get("p2").triggerJoin("p1");
+	// Connect Host <-> Carol (NO direct p2 <-> p3 link!)
+	rooms.get("p1").triggerJoin("p3");
+	rooms.get("p3").triggerJoin("p1");
+	// Trigger one Host awareness pass after all peers connected (like retry/heartbeat)
+	p1.broadcastAwareness();
+
+	// Assert Bob sees Host AND indirect Carol WITHOUT anyone typing
+	const p2Names = p2.getPeersList().map(x => x.name).sort();
+	assert.deepStrictEqual(p2Names, ["Carol", "Host Alice"], "Bob must see both Host and indirect peer Carol immediately");
+
+	// Assert Carol sees Host AND indirect Bob WITHOUT anyone typing
+	const p3Names = p3.getPeersList().map(x => x.name).sort();
+	assert.deepStrictEqual(p3Names, ["Bob", "Host Alice"], "Carol must see both Host and indirect peer Bob immediately");
+
+	// Assert Bob's edit propagates multi-hop through Host to Carol without infinite loop
+	doc2.getText("content").insert(doc2.getText("content").length, " from Bob");
+	assert.strictEqual(doc3.getText("content").toString(), "Hello from Bob", "Edit from Bob must reach indirect peer Carol via Host");
+
+	// Simulate Carol reloading cleanly (new peerId "p3_reload", same clientId "c_carol")
+	nextSelfId = "p3_reload";
+	const doc3b = new Y.Doc();
+	const p3b = new Provider("room-mesh", doc3b, {
+		joinFn: mockJoinFn,
+		userMeta: { name: "Carol", color: "#8B5CF6", isHost: false, clientId: "c_carol" }
+	});
+	rooms.get("p1").triggerJoin("p3_reload");
+	rooms.get("p3_reload").triggerJoin("p1");
+	p1.broadcastAwareness();
+
+	const hostCarols = p1.getPeersList().filter(x => x.clientId === "c_carol");
+	assert.strictEqual(hostCarols.length, 1, "Reloading with same clientId must deduplicate stale peer entry on Host");
+	assert.strictEqual(hostCarols[0].peerId, "p3_reload");
+	assert.ok(p3b.getPeersList().some(x => x.name === "Bob"), "Reloaded peer must immediately see indirect peer Bob via Host without typing");
+
+	p1.destroy(); p2.destroy(); p3.destroy(); p3b.destroy();
+	collabLib.joinRoomTorrent = origJoin;
+	console.log("✓ Multi-peer NAT gossip, multi-hop Yjs sync, and reload clientId dedup passed");
+})();
+
 console.log("\nAll KeepLocal Collaboration tests passed successfully!");
 

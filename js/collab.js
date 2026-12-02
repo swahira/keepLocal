@@ -244,18 +244,110 @@
 			this.strategy = options.strategy || "torrent";
 			this.appId = options.appId || "keeplocal-p2p";
 			this.password = options.password || undefined;
-			this.userMeta = options.userMeta || { name: "Peer", color: PEER_COLORS[0], isHost: false };
+			this.userMeta = options.userMeta || { name: "Peer", color: PEER_COLORS[0], isHost: false, clientId: "" };
 
-			this.peers = new Map(); // peerId -> { peerId, name, color, cursor, isHost, lastSeen }
+			this.peers = new Map(); // peerId -> { peerId, clientId, name, color, cursor, activeFile, isHost, hasAwareness, hasSynced, relayedVia, lastSeen }
+			this.selfPeerId = null;
 			this.isDestroyed = false;
+			this._syncSeq = 0;
+			this._seenSyncIds = new Set();
+			this._peerRetryTimers = new Map();
+			this._heartbeatTimer = null;
 
 			// Callbacks
 			this.onPeersChange = options.onPeersChange || null;
 			this.onStatusChange = options.onStatusChange || null;
 			this.onSyncComplete = options.onSyncComplete || null;
 			this.getAwarenessExtra = options.getAwarenessExtra || null;
+			this.joinFn = options.joinFn || null;
 
 			this._initRoom();
+		}
+
+		_colorForPeer(peerId) {
+			if (!peerId) return PEER_COLORS[0];
+			let hash = 0;
+			for (let i = 0; i < peerId.length; i++) {
+				hash = ((hash << 5) - hash) + peerId.charCodeAt(i);
+			}
+			return PEER_COLORS[Math.abs(hash) % PEER_COLORS.length];
+		}
+
+		_recordSyncId(msgId) {
+			if (!msgId) return false;
+			if (this._seenSyncIds.has(msgId)) return true;
+			if (this._seenSyncIds.size >= 500) {
+				const firstKey = this._seenSyncIds.values().next().value;
+				if (firstKey !== undefined) this._seenSyncIds.delete(firstKey);
+			}
+			this._seenSyncIds.add(msgId);
+			return false;
+		}
+
+		getConnectedPeerIds() {
+			if (!this.room || typeof this.room.getPeers !== "function") return [];
+			try {
+				const peers = this.room.getPeers();
+				return peers ? Object.keys(peers) : [];
+			} catch (_) {
+				return [];
+			}
+		}
+
+		_clearPeerRetryTimers(peerId) {
+			const timers = this._peerRetryTimers.get(peerId);
+			if (timers) {
+				timers.forEach(t => clearTimeout(t));
+				this._peerRetryTimers.delete(peerId);
+			}
+		}
+
+		_dedupByClientId(clientId, keepPeerId) {
+			if (!clientId) return;
+			for (const [k, existing] of Array.from(this.peers.entries())) {
+				if (k === keepPeerId) continue;
+				if (existing.clientId === clientId) {
+					this._clearPeerRetryTimers(k);
+					this.peers.delete(k);
+				}
+			}
+		}
+
+		_buildAwarenessPayload(extra = {}, includeRelay = true) {
+			const baseExtra = (typeof this.getAwarenessExtra === "function") ? (this.getAwarenessExtra() || {}) : {};
+			const payload = {
+				kind: "state",
+				peerId: this.selfPeerId || "",
+				clientId: this.userMeta.clientId || "",
+				name: this.userMeta.name,
+				color: this.userMeta.color,
+				isHost: !!this.userMeta.isHost,
+				...baseExtra,
+				...extra
+			};
+			if (includeRelay) {
+				const now = Date.now();
+				const directSet = new Set(this.getConnectedPeerIds());
+				const known = [];
+				for (const p of this.peers.values()) {
+					if (!p || !p.hasAwareness) continue;
+					if (!p.relayedVia && directSet.size > 0 && !directSet.has(p.peerId)) continue;
+					if (now - (p.lastSeen || 0) > 16000) continue;
+					known.push({
+						peerId: p.peerId,
+						clientId: p.clientId || "",
+						name: p.name,
+						color: p.color,
+						isHost: !!p.isHost,
+						activeFile: p.activeFile || null,
+						isEditing: !!(p.cursor && (now - (p.cursor.updatedAt || 0) < 12000)),
+						ageMs: Math.max(0, now - (p.lastSeen || now))
+					});
+					if (known.length >= 16) break;
+				}
+				payload.knownPeers = known;
+			}
+			return payload;
 		}
 
 		_initRoom() {
@@ -265,9 +357,11 @@
 				return;
 			}
 
-			const joinFn = (this.strategy === "nostr" && typeof collabLib.joinRoomNostr === "function")
-				? collabLib.joinRoomNostr
-				: collabLib.joinRoomTorrent;
+			const joinFn = typeof this.joinFn === "function"
+				? this.joinFn
+				: ((this.strategy === "nostr" && typeof collabLib.joinRoomNostr === "function")
+					? collabLib.joinRoomNostr
+					: collabLib.joinRoomTorrent);
 
 			if (typeof joinFn !== "function") {
 				console.error("[KeepLocalCollab] No valid joinRoom strategy found.");
@@ -287,6 +381,17 @@
 				return;
 			}
 
+			if (typeof this.room.getSelf === "function") {
+				this.room.getSelf().then((selfInfo) => {
+					if (!this.isDestroyed && selfInfo?.peerId) {
+						this.selfPeerId = selfInfo.peerId;
+						if (this.getConnectedPeerIds().length > 0) {
+							this.broadcastAwareness();
+						}
+					}
+				}).catch(() => {});
+			}
+
 			// Register actions via bridge (supporting Trystero 0.27+ and legacy)
 			const syncAction = createActionBridge(this.room, "y-sync");
 			const awarenessAction = createActionBridge(this.room, "y-awareness");
@@ -294,22 +399,66 @@
 			this._sendSync = (data, targetPeerId) => syncAction.send(data, targetPeerId);
 			this._sendAwareness = (data, targetPeerId) => awarenessAction.send(data, targetPeerId);
 
-			// When peer joins:
-			if (typeof this.room.onPeerJoin === "function") {
-				this.room.onPeerJoin((context) => {
-					const peerId = typeof context === "string" ? context : (context?.peerId || "");
-					if (!peerId) return;
+			const handlePeerConnected = (context) => {
+				if (this.isDestroyed) return;
+				const peerId = typeof context === "string" ? context : (context?.peerId || "");
+				if (!peerId || (this.selfPeerId && peerId === this.selfPeerId)) return;
+
+				if (!this.peers.has(peerId)) {
 					console.log(`[KeepLocalCollab] Peer connected: ${peerId}`);
-					// Step 1: Send local state vector to peer
+					this.peers.set(peerId, {
+						peerId,
+						clientId: "",
+						name: "Connecting…",
+						color: this._colorForPeer(peerId),
+						cursor: null,
+						activeFile: null,
+						isHost: false,
+						hasAwareness: false,
+						hasSynced: false,
+						relayedVia: null,
+						lastSeen: Date.now()
+					});
+				} else {
+					const cur = this.peers.get(peerId);
+					if (cur.relayedVia) cur.relayedVia = null;
+					cur.lastSeen = Date.now();
+				}
+
+				const pushHandshake = (askAwareness) => {
+					if (this.isDestroyed) return;
 					const sv = collabLib.Y.encodeStateVector(this.ydoc);
 					this._sendSync({ type: "sync-step-1", sv: Array.from(sv) }, peerId);
+					this._sendAwareness(this._buildAwarenessPayload({ requestAwareness: askAwareness }), peerId);
+				};
 
-					// Broadcast awareness to newly connected peer
-					this.broadcastAwareness();
+				pushHandshake(true);
 
-					if (this.onPeersChange) this.onPeersChange(this.getPeersList());
-					if (this.onStatusChange) this.onStatusChange("connected", this.getPeerCount());
+				// Automatic retries handle WebRTC/DTLS channel & reload timing races
+				this._clearPeerRetryTimers(peerId);
+				const timers = [350, 1100, 2600, 5000].map((delay) => {
+					const t = setTimeout(() => {
+						if (this.isDestroyed) return;
+						const cur = this.peers.get(peerId);
+						if (!cur || !cur.hasAwareness || !cur.hasSynced) {
+							pushHandshake(!cur || !cur.hasAwareness);
+						}
+					}, delay);
+					if (t && typeof t.unref === "function") t.unref();
+					return t;
 				});
+				this._peerRetryTimers.set(peerId, timers);
+
+				if (this.onPeersChange) this.onPeersChange(this.getPeersList());
+				if (this.onStatusChange) this.onStatusChange("connected", this.getPeerCount());
+			};
+
+			// When peer joins or upgrades from virtual/pending to active:
+			if (typeof this.room.onPeerJoin === "function") {
+				this.room.onPeerJoin(handlePeerConnected);
+			}
+			if (typeof this.room.onPeerActivated === "function") {
+				this.room.onPeerActivated(handlePeerConnected);
 			}
 
 			// When peer leaves:
@@ -318,7 +467,13 @@
 					const peerId = typeof context === "string" ? context : (context?.peerId || "");
 					if (!peerId) return;
 					console.log(`[KeepLocalCollab] Peer disconnected: ${peerId}`);
+					this._clearPeerRetryTimers(peerId);
 					this.peers.delete(peerId);
+					for (const [k, p] of Array.from(this.peers.entries())) {
+						if (p.relayedVia === peerId) {
+							this.peers.delete(k);
+						}
+					}
 					if (this.onPeersChange) this.onPeersChange(this.getPeersList());
 					if (this.onStatusChange) this.onStatusChange("connected", this.getPeerCount());
 				});
@@ -331,91 +486,197 @@
 				});
 			}
 
-			// Handle incoming sync messages
+			// Handle incoming sync messages (with deduped multi-hop forwarding for partial NAT meshes)
 			syncAction.on((msg, peerId) => {
 				if (this.isDestroyed || !msg) return;
+				const peerEntry = peerId ? this.peers.get(peerId) : null;
 
 				if (msg.type === "sync-step-1") {
-					// Peer sent their state vector; compute missing updates and send back step-2
 					const peerSv = new Uint8Array(msg.sv);
 					const missingUpdate = collabLib.Y.encodeStateAsUpdate(this.ydoc, peerSv);
-					if (missingUpdate.length > 0) {
-						this._sendSync({ type: "sync-step-2", update: Array.from(missingUpdate) }, peerId);
-					}
-					// Also reply with our state vector if peer hasn't seen it
+					this._sendSync({ type: "sync-step-2", update: Array.from(missingUpdate) }, peerId);
 					const mySv = collabLib.Y.encodeStateVector(this.ydoc);
 					this._sendSync({ type: "sync-step-1-reply", sv: Array.from(mySv) }, peerId);
 				} else if (msg.type === "sync-step-1-reply") {
+					if (peerEntry) peerEntry.hasSynced = true;
 					const peerSv = new Uint8Array(msg.sv);
 					const missingUpdate = collabLib.Y.encodeStateAsUpdate(this.ydoc, peerSv);
 					if (missingUpdate.length > 0) {
 						this._sendSync({ type: "sync-step-2", update: Array.from(missingUpdate) }, peerId);
 					}
-				} else if (msg.type === "sync-step-2" || msg.type === "sync-update") {
-					// Apply remote update to local Y.Doc with origin "remote"
+				} else if (msg.type === "sync-step-2") {
+					if (peerEntry) peerEntry.hasSynced = true;
 					if (msg.update && msg.update.length > 0) {
 						collabLib.Y.applyUpdate(this.ydoc, new Uint8Array(msg.update), "remote");
 					}
-					if (this.onSyncComplete && msg.type === "sync-step-2") {
+					if (this.onSyncComplete) {
 						this.onSyncComplete();
+					}
+				} else if (msg.type === "sync-update") {
+					if (msg.msgId && this._recordSyncId(msg.msgId)) {
+						return;
+					}
+					if (msg.update && msg.update.length > 0) {
+						collabLib.Y.applyUpdate(this.ydoc, new Uint8Array(msg.update), "remote");
+					}
+					const ttl = typeof msg.ttl === "number" ? msg.ttl : 0;
+					if (ttl > 1) {
+						const connectedIds = this.getConnectedPeerIds();
+						for (const otherId of connectedIds) {
+							if (otherId && otherId !== peerId) {
+								this._sendSync({ type: "sync-update", update: msg.update, msgId: msg.msgId, ttl: ttl - 1 }, otherId);
+							}
+						}
 					}
 				}
 			});
 
-			// Handle incoming awareness (presence & live cursors)
+			// Handle incoming awareness (direct + relayed gossip for multi-peer rooms)
 			awarenessAction.on((data, peerId) => {
 				if (this.isDestroyed || !data) return;
-				const prev = this.peers.get(peerId);
+				const actualPeerId = peerId || data.peerId || "";
+				if (!actualPeerId) return;
+				if (this.selfPeerId && actualPeerId === this.selfPeerId) return;
+				if (data.clientId && this.userMeta.clientId && data.clientId === this.userMeta.clientId) return;
+
+				const prev = this.peers.get(actualPeerId);
+				if (data.clientId) {
+					this._dedupByClientId(data.clientId, actualPeerId);
+				}
+
 				const resolvedActiveFile = data.activeFile !== undefined
 					? data.activeFile
 					: (data.cursor?.fileId
 						? { id: data.cursor.fileId, name: data.cursor.fileName || "" }
 						: (prev?.activeFile || null));
-				this.peers.set(peerId, {
-					peerId,
-					name: data.name || prev?.name || "Peer",
-					color: data.color || prev?.color || PEER_COLORS[0],
+
+				this.peers.set(actualPeerId, {
+					peerId: actualPeerId,
+					clientId: data.clientId || prev?.clientId || "",
+					name: data.name || (prev?.hasAwareness ? prev.name : "Peer"),
+					color: data.color || prev?.color || this._colorForPeer(actualPeerId),
 					cursor: data.cursor !== undefined ? data.cursor : (prev?.cursor || null),
 					activeFile: resolvedActiveFile,
 					isHost: data.isHost !== undefined ? !!data.isHost : !!prev?.isHost,
+					hasAwareness: true,
+					hasSynced: prev?.hasSynced || false,
+					relayedVia: null,
 					lastSeen: Date.now()
 				});
+
+				// Merge indirect peers known to the sender (solves asymmetric NAT WebRTC visibility)
+				if (Array.isArray(data.knownPeers)) {
+					const now = Date.now();
+					const reportedKeys = new Set();
+					const directSet = new Set(this.getConnectedPeerIds());
+
+					for (const kp of data.knownPeers) {
+						if (!kp) continue;
+						const kpPeerId = kp.peerId || (kp.clientId ? `relay_${kp.clientId}` : "");
+						if (!kpPeerId || kpPeerId === actualPeerId) continue;
+						if (this.selfPeerId && kpPeerId === this.selfPeerId) continue;
+						if (kp.clientId && this.userMeta.clientId && kp.clientId === this.userMeta.clientId) continue;
+
+						reportedKeys.add(kpPeerId);
+
+						// Skip if we already have an active direct connection to this peer or clientId
+						const existingDirect = this.peers.get(kpPeerId);
+						if (existingDirect && !existingDirect.relayedVia && existingDirect.hasAwareness) {
+							continue;
+						}
+						let hasDirectSameClient = false;
+						if (kp.clientId) {
+							for (const ep of this.peers.values()) {
+								if (ep.clientId === kp.clientId && !ep.relayedVia && (directSet.size === 0 || directSet.has(ep.peerId))) {
+									hasDirectSameClient = true;
+									break;
+								}
+							}
+						}
+						if (hasDirectSameClient) continue;
+
+						this.peers.set(kpPeerId, {
+							peerId: kpPeerId,
+							clientId: kp.clientId || "",
+							name: kp.name || "Peer",
+							color: kp.color || this._colorForPeer(kpPeerId),
+							cursor: kp.isEditing ? { updatedAt: now, fileId: kp.activeFile?.id || "", fileName: kp.activeFile?.name || "" } : null,
+							activeFile: kp.activeFile || null,
+							isHost: !!kp.isHost,
+							hasAwareness: true,
+							hasSynced: true,
+							relayedVia: actualPeerId,
+							lastSeen: now - Math.min(12000, kp.ageMs || 0)
+						});
+					}
+
+					// Remove stale peers previously relayed only via this sender
+					for (const [k, existing] of Array.from(this.peers.entries())) {
+						if (existing.relayedVia === actualPeerId && !reportedKeys.has(k)) {
+							this.peers.delete(k);
+						}
+					}
+				}
+
+				if (data.requestAwareness) {
+					this._sendAwareness(this._buildAwarenessPayload({ requestAwareness: false }), actualPeerId);
+				}
+
 				if (this.onPeersChange) this.onPeersChange(this.getPeersList());
 			});
 
-			// Broadcast local doc mutations to peers
+			// Broadcast local doc mutations to peers with msgId for safe multi-hop relay
 			this._docUpdateHandler = (update, origin) => {
 				if (origin !== "remote" && !this.isDestroyed) {
-					this._sendSync({ type: "sync-update", update: Array.from(update) });
+					const msgId = `${this.userMeta.clientId || this.selfPeerId || "local"}:${++this._syncSeq}`;
+					this._recordSyncId(msgId);
+					this._sendSync({ type: "sync-update", update: Array.from(update), msgId, ttl: 3 });
 				}
 			};
 			this.ydoc.on("update", this._docUpdateHandler);
+
+			// Periodic heartbeat heals missed packets, detects already-connected peers, and prunes stale relays
+			this._heartbeatTimer = setInterval(() => {
+				if (this.isDestroyed) return;
+				const connected = this.getConnectedPeerIds();
+				let changed = false;
+				for (const pid of connected) {
+					if (!this.peers.has(pid)) {
+						handlePeerConnected(pid);
+						changed = true;
+					}
+				}
+				const now = Date.now();
+				for (const [k, p] of Array.from(this.peers.entries())) {
+					if (p.relayedVia && (now - (p.lastSeen || 0) > 16000)) {
+						this.peers.delete(k);
+						changed = true;
+					}
+				}
+				if (connected.length > 0) {
+					this.broadcastAwareness();
+				}
+				if (changed && this.onPeersChange) {
+					this.onPeersChange(this.getPeersList());
+				}
+			}, 4000);
+			if (this._heartbeatTimer && typeof this._heartbeatTimer.unref === "function") {
+				this._heartbeatTimer.unref();
+			}
 
 			// Initial status notification
 			if (this.onStatusChange) this.onStatusChange("connecting", 0);
 		}
 
-		broadcastAwareness(extra = {}) {
+		broadcastAwareness(extra = {}, targetPeerId = undefined) {
 			if (this.isDestroyed || !this._sendAwareness) return;
-			const baseExtra = (typeof this.getAwarenessExtra === "function") ? (this.getAwarenessExtra() || {}) : {};
-			const payload = {
-				name: this.userMeta.name,
-				color: this.userMeta.color,
-				isHost: !!this.userMeta.isHost,
-				...baseExtra,
-				...extra
-			};
-			this._sendAwareness(payload);
+			this._sendAwareness(this._buildAwarenessPayload(extra), targetPeerId);
 		}
 
 		getPeerCount() {
-			if (!this.room || typeof this.room.getPeers !== "function") return 0;
-			try {
-				const peers = this.room.getPeers();
-				return peers ? Object.keys(peers).length : 0;
-			} catch (_) {
-				return 0;
-			}
+			if (this.isDestroyed) return 0;
+			const directCount = this.getConnectedPeerIds().length;
+			return Math.max(directCount, this.peers.size);
 		}
 
 		getPeersList() {
@@ -424,6 +685,15 @@
 
 		destroy() {
 			this.isDestroyed = true;
+			if (this._heartbeatTimer) {
+				clearInterval(this._heartbeatTimer);
+				this._heartbeatTimer = null;
+			}
+			for (const timers of this._peerRetryTimers.values()) {
+				timers.forEach(t => clearTimeout(t));
+			}
+			this._peerRetryTimers.clear();
+			this._seenSyncIds.clear();
 			if (this.ydoc && this._docUpdateHandler) {
 				this.ydoc.off("update", this._docUpdateHandler);
 			}
@@ -470,9 +740,32 @@
 			this._lastLocalCursor = null;
 			this._nameSaveTimer = null;
 			this._nameSavedHintTimer = null;
+			this._pendingMetaReconcile = false;
+			this._joinNameHint = "";
+			this._joinTimeoutTimer = null;
+			this._joinDocListener = null;
 
 			this._initCursorTracking();
 			this._bindModalEvents();
+		}
+
+		_getTabClientId() {
+			if (this._tabClientId) return this._tabClientId;
+			try {
+				if (typeof sessionStorage !== "undefined") {
+					const existing = sessionStorage.getItem("keeplocal_collab_client_id");
+					if (existing) {
+						this._tabClientId = existing;
+						return existing;
+					}
+					const fresh = "cli_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
+					sessionStorage.setItem("keeplocal_collab_client_id", fresh);
+					this._tabClientId = fresh;
+					return fresh;
+				}
+			} catch (_) { }
+			this._tabClientId = "cli_" + Math.random().toString(36).slice(2, 10);
+			return this._tabClientId;
 		}
 
 		_loadUserMeta() {
@@ -482,24 +775,28 @@
 				if (raw) saved = JSON.parse(raw);
 			} catch (_) { }
 
+			const clientId = this._getTabClientId();
 			if (saved && saved.name && saved.color) {
-				return saved;
+				return { ...saved, clientId };
 			}
 
 			const randomColor = PEER_COLORS[Math.floor(Math.random() * PEER_COLORS.length)];
 			const randomNum = Math.floor(1000 + Math.random() * 9000);
 			const defaultMeta = {
 				name: `Writer #${randomNum}`,
-				color: randomColor
+				color: randomColor,
+				clientId
 			};
 			this.saveUserMeta(defaultMeta);
 			return defaultMeta;
 		}
 
 		saveUserMeta(meta) {
-			this.userMeta = { ...this.userMeta, ...meta };
+			const clientId = this._getTabClientId();
+			this.userMeta = { ...this.userMeta, ...meta, clientId };
 			try {
-				localStorage.setItem("keeplocal_collab_user", JSON.stringify(this.userMeta));
+				const toPersist = { name: this.userMeta.name, color: this.userMeta.color };
+				localStorage.setItem("keeplocal_collab_user", JSON.stringify(toPersist));
 			} catch (_) { }
 			if (this.isHost && this.ydoc && meta && typeof meta.name === "string" && meta.name.trim()) {
 				try {
@@ -595,35 +892,37 @@
 			const restoredYDoc = targetOptions?.resumeYDoc ? this._restoreYDocState(this.activeRoomId) : false;
 
 			const metaMap = this.ydoc.getMap("meta");
-			metaMap.set("scope", this.activeScope);
-			metaMap.set("hostName", this.userMeta?.name || "Host");
-			metaMap.set("ended", false);
-
 			if (this.activeScope === "workspace") {
-				// Workspace scope: sync file tree structure, workspace name, and per-file Y.Text
 				const activeWs = api?.getActiveWorkspace();
 				const wsName = activeWs ? activeWs.name : "My Notes";
-				metaMap.set("workspaceName", wsName);
-
 				const filesMap = this.ydoc.getMap("files");
 				const currentFiles = api?.getFiles() || [];
-				if (!restoredYDoc) {
-					this._seedWorkspaceFileTexts(currentFiles);
-					filesMap.set("tree", JSON.stringify(this._serializeTreeMeta(currentFiles)));
-				} else if (!filesMap.get("tree")) {
-					filesMap.set("tree", JSON.stringify(this._serializeTreeMeta(currentFiles)));
+				const file = api?.getActiveFile();
+				this.activeFileId = (file && file.type === "file") ? file.id : null;
+				if (this.activeFileId) {
+					this.yText = this.ydoc.getText(`content_${this.activeFileId}`);
 				}
 
-				const file = api?.getActiveFile();
-				if (file && file.type === "file") {
-					this.activeFileId = file.id;
-					metaMap.set("activeFileId", file.id);
-					this.yText = this.ydoc.getText(`content_${file.id}`);
-					const initialContent = file.content || "";
-					if (!restoredYDoc && this.yText.length === 0 && initialContent.length > 0) {
-						this.yText.insert(0, initialContent);
+				// Atomic bootstrap prevents joiners from receiving half-populated metadata
+				this.ydoc.transact(() => {
+					metaMap.set("scope", this.activeScope);
+					metaMap.set("hostName", this.userMeta?.name || "Host");
+					metaMap.set("ended", false);
+					metaMap.set("workspaceName", wsName);
+					if (!restoredYDoc) {
+						this._seedWorkspaceFileTexts(currentFiles);
+						filesMap.set("tree", JSON.stringify(this._serializeTreeMeta(currentFiles)));
+					} else if (!filesMap.get("tree")) {
+						filesMap.set("tree", JSON.stringify(this._serializeTreeMeta(currentFiles)));
 					}
-				}
+					if (file && file.type === "file") {
+						metaMap.set("activeFileId", file.id);
+						const initialContent = file.content || "";
+						if (!restoredYDoc && this.yText && this.yText.length === 0 && initialContent.length > 0) {
+							this.yText.insert(0, initialContent);
+						}
+					}
+				}, "local");
 			} else {
 				// Note scope: sync single active document with real fileName
 				let file = api?.getActiveFile();
@@ -633,12 +932,20 @@
 					}
 				}
 				this.activeFileId = file ? file.id : null;
-				metaMap.set("fileName", file ? file.name : "Shared_Notes.md");
 				this.yText = this.ydoc.getText("content");
 				const initialContent = file ? (file.content || "") : "";
-				if (!restoredYDoc && this.yText.length === 0 && initialContent.length > 0) {
-					this.yText.insert(0, initialContent);
-				}
+				const realFileName = file ? file.name : "Shared_Notes.md";
+
+				// Atomic bootstrap so `scope` and `fileName` always land in the same CRDT update
+				this.ydoc.transact(() => {
+					metaMap.set("scope", this.activeScope);
+					metaMap.set("hostName", this.userMeta?.name || "Host");
+					metaMap.set("ended", false);
+					metaMap.set("fileName", realFileName);
+					if (!restoredYDoc && this.yText.length === 0 && initialContent.length > 0) {
+						this.yText.insert(0, initialContent);
+					}
+				}, "local");
 			}
 
 			this._setupProvider(password, strategy);
@@ -672,6 +979,8 @@
 			this.activeStrategy = strategy;
 			this.activeScope = scope || "note";
 			this._joinInitialized = false;
+			this._pendingMetaReconcile = false;
+			this._joinNameHint = (wsName && !wsName.startsWith("room-")) ? wsName : "";
 
 			const collabLib = global.KeepLocalCollab;
 			this.ydoc = new collabLib.Y.Doc();
@@ -685,17 +994,34 @@
 			this._updateUIState();
 
 			const metaMap = this.ydoc.getMap("meta");
+			const hasCompleteMeta = () => {
+				const sc = metaMap.get("scope");
+				if (!sc) return false;
+				if (sc === "workspace") {
+					const filesMap = this.ydoc?.getMap("files");
+					return !!(filesMap && filesMap.get("tree"));
+				}
+				return !!metaMap.get("fileName");
+			};
 
-			const finalizeJoin = async () => {
+			const finalizeJoin = async (fromFallback = false) => {
 				if (this._joinInitialized || !this.ydoc || this.activeRoomId !== cleanRoomId) return;
 				this._joinInitialized = true;
+				if (this._joinTimeoutTimer) {
+					clearTimeout(this._joinTimeoutTimer);
+					this._joinTimeoutTimer = null;
+				}
+				if (this._joinDocListener && this.ydoc) {
+					try { this.ydoc.off("update", this._joinDocListener); } catch (_) { }
+					this._joinDocListener = null;
+				}
 
 				const api = global.KeepLocalAPI;
 				const discoveredScope = metaMap.get("scope") || this.activeScope || "note";
-				const discoveredWsName = metaMap.get("workspaceName") || wsName || "Shared Workspace";
-				const discoveredFileName = metaMap.get("fileName") || "Shared_Note.md";
+				const discoveredWsName = metaMap.get("workspaceName") || this._joinNameHint || "Shared Workspace";
 				const hostName = metaMap.get("hostName") || "";
 				this.activeScope = discoveredScope;
+				this._pendingMetaReconcile = !hasCompleteMeta();
 
 				if (discoveredScope === "workspace") {
 					if (api && typeof api.ensureCollabWorkspace === "function") {
@@ -724,8 +1050,9 @@
 						this.yText = this.ydoc.getText(`content_${activeFile.id}`);
 					}
 				} else {
+					const initialTitle = metaMap.get("fileName") || this._joinNameHint || "Shared Note";
 					if (api && typeof api.ensureCollabWorkspace === "function") {
-						await api.ensureCollabWorkspace(discoveredFileName, `note_${cleanRoomId}`, { hostName, scope: "note" });
+						await api.ensureCollabWorkspace(initialTitle, `note_${cleanRoomId}`, { hostName, scope: "note" });
 					} else if (api && typeof api.ensureActiveWorkspace === "function") {
 						await api.ensureActiveWorkspace();
 					}
@@ -734,11 +1061,22 @@
 					const syncedContent = this.yText.toString();
 
 					const allFiles = (typeof api?.getFiles === "function") ? api.getFiles() : [];
+					const prevRealFile = allFiles.find(f => f.type === "file" && f.name !== "Shared_Note.md")
+						|| allFiles.find(f => f.type === "file");
+					const discoveredFileName = metaMap.get("fileName") || this._joinNameHint || prevRealFile?.name || "Shared_Note.md";
+
+					if (api && typeof api.ensureCollabWorkspace === "function" && discoveredFileName !== initialTitle) {
+						await api.ensureCollabWorkspace(discoveredFileName, `note_${cleanRoomId}`, { hostName, scope: "note" });
+					}
+
 					const existingFile = allFiles.find(f => f.type === "file" && f.name === discoveredFileName);
 
 					let targetFile = null;
 					if (existingFile) {
-						existingFile.content = syncedContent;
+						// Do not wipe a previously joined file with blank content if Host hasn't synced yet
+						if (!fromFallback || syncedContent.length > 0 || !this._pendingMetaReconcile) {
+							existingFile.content = syncedContent;
+						}
 						if (typeof api?.openFileById === "function") {
 							await api.openFileById(existingFile.id);
 						}
@@ -763,23 +1101,22 @@
 				console.log(`[KeepLocalCollab] Joined session on room: ${cleanRoomId} (scope: ${this.activeScope})`);
 			};
 
-			if (restoredYDoc && metaMap.get("scope")) {
-				await finalizeJoin();
+			if (restoredYDoc && hasCompleteMeta()) {
+				await finalizeJoin(false);
 			} else {
-				const metaObserver = () => {
-					if (metaMap.get("scope")) {
-						metaMap.unobserve(metaObserver);
-						finalizeJoin();
+				const onBootstrapUpdate = () => {
+					if (hasCompleteMeta() && !this._joinInitialized && this.activeRoomId === cleanRoomId) {
+						finalizeJoin(false);
 					}
 				};
-				metaMap.observe(metaObserver);
-				// Fallback if peer takes longer or room was empty
-				setTimeout(() => {
+				this._joinDocListener = onBootstrapUpdate;
+				this.ydoc.on("update", onBootstrapUpdate);
+				// Fallback if peer takes longer or room is empty (late metadata auto-reconciles on arrival)
+				this._joinTimeoutTimer = setTimeout(() => {
 					if (!this._joinInitialized && this.activeRoomId === cleanRoomId) {
-						metaMap.unobserve(metaObserver);
-						finalizeJoin();
+						finalizeJoin(true);
 					}
-				}, 3500);
+				}, 5000);
 			}
 
 			return true;
@@ -947,7 +1284,11 @@
 			if (!this.ydoc) return;
 			const filesMap = this.ydoc.getMap("files");
 			filesMap.observe((event, transaction) => {
-				if (transaction?.origin === "local" || this.activeScope !== "workspace") return;
+				if (transaction?.origin === "local") return;
+				if (!this.isHost && this._pendingMetaReconcile) {
+					this._reconcileLateJoinMeta();
+				}
+				if (this.activeScope !== "workspace") return;
 				const treeJson = filesMap.get("tree");
 				if (!treeJson) return;
 				try {
@@ -967,11 +1308,73 @@
 			});
 		}
 
+		async _reconcileLateJoinMeta() {
+			if (!this.ydoc || this.isHost || !this._pendingMetaReconcile || !this._joinInitialized) return;
+			const metaMap = this.ydoc.getMap("meta");
+			const realScope = metaMap.get("scope");
+			if (!realScope) return;
+
+			const api = global.KeepLocalAPI;
+			const hostName = metaMap.get("hostName") || "";
+
+			if (realScope === "workspace") {
+				const treeJson = this.ydoc.getMap("files").get("tree");
+				if (!treeJson) return;
+				this._pendingMetaReconcile = false;
+				this.activeScope = "workspace";
+				const wsName = metaMap.get("workspaceName") || this._joinNameHint || "Shared Workspace";
+				if (api?.ensureCollabWorkspace) {
+					await api.ensureCollabWorkspace(wsName, this.activeRoomId, { hostName, scope: "workspace" });
+				}
+				try {
+					const metaTree = JSON.parse(treeJson);
+					const hydrated = this._hydrateTreeFromYDoc(metaTree);
+					if (api?.setFileTree) {
+						await api.setFileTree(hydrated, {
+							preferredFileId: metaMap.get("activeFileId"),
+							autoSelectFirst: true,
+							reloadActiveFile: true
+						});
+					}
+					const activeFile = api?.getActiveFile ? api.getActiveFile() : null;
+					if (activeFile && activeFile.type === "file") {
+						this.activeFileId = activeFile.id;
+						this.yText = this.ydoc.getText(`content_${activeFile.id}`);
+					}
+				} catch (_) { }
+			} else {
+				const realFileName = metaMap.get("fileName");
+				if (!realFileName) return;
+				this._pendingMetaReconcile = false;
+				this.activeScope = "note";
+				this.yText = this.ydoc.getText("content");
+				const syncedContent = this.yText.toString();
+				if (api && typeof api.reconcileCollabFile === "function") {
+					this.activeFileId = await api.reconcileCollabFile(this.activeFileId, realFileName, syncedContent, {
+						roomId: `note_${this.activeRoomId}`,
+						hostName
+					});
+				}
+			}
+
+			this._bindYTextObserver();
+			this._updateUrlHash();
+			this._saveSessionState(this.activePassword);
+			if (this.provider) {
+				this.provider.broadcastAwareness(this._getAwarenessSnapshot({ clearCursor: true }));
+				this._renderPeers(this.getPeersList());
+			}
+			if (api?.refreshCollabPresenceUI) api.refreshCollabPresenceUI();
+		}
+
 		_bindMetaObserver() {
 			if (!this.ydoc) return;
 			const metaMap = this.ydoc.getMap("meta");
 			metaMap.observe((event, transaction) => {
 				if (transaction?.origin === "local") return;
+				if (!this.isHost && this._pendingMetaReconcile) {
+					this._reconcileLateJoinMeta();
+				}
 				if (!this.isHost && event?.keysChanged?.has("hostName")) {
 					const hostName = metaMap.get("hostName") || "";
 					if (hostName && global.KeepLocalAPI?.updateCollabHostName) {
@@ -1480,8 +1883,8 @@
 
 			for (const peer of peers) {
 				const cur = peer.cursor;
-				// Filter stale cursors (> 45s)
-				if (!cur || (now - (cur.updatedAt || 0) > 45000)) continue;
+				// Filter stale cursors (> 45s) and relayed peers lacking exact caret coordinates
+				if (!cur || !cur.mode || (now - (cur.updatedAt || 0) > 45000)) continue;
 
 				// In workspace mode, ensure peer is on the same file
 				if (this.activeScope === "workspace" && activeFile) {
@@ -1589,6 +1992,14 @@
 					this.ydoc.getMap("meta").set("ended", true);
 				} catch (_) { }
 			}
+			if (this._joinTimeoutTimer) {
+				clearTimeout(this._joinTimeoutTimer);
+				this._joinTimeoutTimer = null;
+			}
+			if (this._joinDocListener && this.ydoc) {
+				try { this.ydoc.off("update", this._joinDocListener); } catch (_) { }
+				this._joinDocListener = null;
+			}
 			if (this.provider) {
 				this.provider.destroy();
 				this.provider = null;
@@ -1598,6 +2009,8 @@
 			this._boundYText = null;
 			this._yTextObserverFn = null;
 			this._endedNotified = false;
+			this._pendingMetaReconcile = false;
+			this._joinNameHint = "";
 			this.activeRoomId = null;
 			this.activeFileId = null;
 			this.activePassword = "";
@@ -1819,7 +2232,7 @@
 				});
 			}
 
-			this._renderStatus("connected", peers.length);
+			this._renderStatus("connected", Math.max(peers.length, this.provider?.getPeerCount() || 0));
 		}
 
 		_updateUrlHash() {
@@ -2187,11 +2600,11 @@
 			this._syncTargetPickerScopeUI();
 		}
 
-		_buildShareLink(roomId, password = "", scope = "note", wsName = "") {
+		_buildShareLink(roomId, password = "", scope = "note", nameHint = "") {
 			const cleanRoom = encodeURIComponent(roomId || "");
 			const cleanScope = (scope === "workspace") ? "workspace" : "note";
 			const params = [];
-			if (cleanScope === "workspace" && wsName) params.push(`name=${encodeURIComponent(wsName)}`);
+			if (nameHint) params.push(`name=${encodeURIComponent(nameHint)}`);
 			if (password) params.push(`key=${encodeURIComponent(password)}`);
 			const qs = params.length ? `?${params.join("&")}` : "";
 			return `${window.location.origin}${window.location.pathname}#/collab/${cleanScope}/${cleanRoom}${qs}`;
@@ -2271,11 +2684,14 @@
 
 				const linkInput = document.getElementById("collabShareLinkInput");
 				if (linkInput) {
+					const shareName = (this.activeScope === "workspace")
+						? (activeWs?.name || "")
+						: (activeFile?.name || "");
 					linkInput.value = this._buildShareLink(
 						this.activeRoomId,
 						this.activePassword || "",
 						this.activeScope,
-						activeWs?.name || ""
+						shareName
 					);
 				}
 				const activeRoomSpan = document.getElementById("collabActiveRoomText");
@@ -2398,7 +2814,10 @@
 		if (success) {
 			const api = global.KeepLocalAPI;
 			const ws = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
-			const link = global.KeepLocalCollabManager._buildShareLink(roomId, password, scope, ws ? ws.name : "");
+			const shareName = (scope === "workspace")
+				? (ws ? ws.name : "")
+				: (api?.getActiveFile?.()?.name || "");
+			const link = global.KeepLocalCollabManager._buildShareLink(roomId, password, scope, shareName);
 			const linkInput = document.getElementById("collabShareLinkInput");
 			if (linkInput) linkInput.value = link;
 
