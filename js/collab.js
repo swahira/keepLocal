@@ -294,13 +294,13 @@
 	 * Adapts Trystero's makeAction to provide a consistent send(data, targetPeerId)
 	 * and on(callback) interface across both modern (object) and legacy (array) Trystero versions.
 	 */
-	function createActionBridge(room, actionName) {
-		if (!room || typeof room.makeAction !== "function") {
-			console.error(`[KeepLocalCollab] room.makeAction is not available for ${actionName}`);
-			return { send: () => Promise.resolve(), on: () => () => {} };
+	function createActionBridge(park, actionName) {
+		if (!park || typeof park.makeAction !== "function") {
+			console.error(`[KeepLocalCollab] park.makeAction is not available for ${actionName}`);
+			return { send: () => Promise.resolve(), on: () => () => { } };
 		}
 
-		const raw = room.makeAction(actionName);
+		const raw = park.makeAction(actionName);
 
 		// Legacy array form: [send, on]
 		if (Array.isArray(raw)) {
@@ -340,7 +340,7 @@
 			};
 		}
 
-		return { send: () => Promise.resolve(), on: () => () => {} };
+		return { send: () => Promise.resolve(), on: () => () => { } };
 	}
 
 	// ============================================================
@@ -348,8 +348,8 @@
 	// ============================================================
 
 	class KeepLocalTrysteroProvider {
-		constructor(roomId, ydoc, options = {}) {
-			this.roomId = roomId;
+		constructor(parkId, ydoc, options = {}) {
+			this.parkId = parkId;
 			this.ydoc = ydoc;
 			this.strategy = options.strategy || "torrent";
 			this.appId = options.appId || "keeplocal-p2p";
@@ -374,7 +374,7 @@
 			this.joinFn = options.joinFn || null;
 			this._incomingAssets = new Map();
 
-			this._initRoom();
+			this._initPark();
 		}
 
 		_colorForPeer(peerId) {
@@ -398,9 +398,9 @@
 		}
 
 		getConnectedPeerIds() {
-			if (!this.room || typeof this.room.getPeers !== "function") return [];
+			if (!this.park || typeof this.park.getPeers !== "function") return [];
 			try {
-				const peers = this.room.getPeers();
+				const peers = this.park.getPeers();
 				return peers ? Object.keys(peers) : [];
 			} catch (_) {
 				return [];
@@ -463,7 +463,7 @@
 			return payload;
 		}
 
-		_initRoom() {
+		_initPark() {
 			const collabLib = global.KeepLocalCollab;
 			if (!collabLib) {
 				console.error("[KeepLocalCollab] Collab bundle not loaded.");
@@ -472,43 +472,43 @@
 
 			const joinFn = typeof this.joinFn === "function"
 				? this.joinFn
-				: ((this.strategy === "nostr" && typeof collabLib.joinRoomNostr === "function")
-					? collabLib.joinRoomNostr
-					: collabLib.joinRoomTorrent);
+				: ((this.strategy === "nostr" && typeof collabLib.joinParkNostr === "function")
+					? collabLib.joinParkNostr
+					: collabLib.joinParkTorrent);
 
 			if (typeof joinFn !== "function") {
-				console.error("[KeepLocalCollab] No valid joinRoom strategy found.");
+				console.error("[KeepLocalCollab] No valid joinPark strategy found.");
 				return;
 			}
 
-			const roomConfig = { appId: this.appId };
+			const parkConfig = { appId: this.appId };
 			if (this.password && this.password.trim().length > 0) {
-				roomConfig.password = this.password.trim();
+				parkConfig.password = this.password.trim();
 			}
 
 			try {
-				this.room = joinFn(roomConfig, this.roomId);
+				this.park = joinFn(parkConfig, this.parkId);
 			} catch (err) {
-				console.error("[KeepLocalCollab] Failed to join room:", err);
+				console.error("[KeepLocalCollab] Failed to join park:", err);
 				if (this.onStatusChange) this.onStatusChange("error", err.message);
 				return;
 			}
 
-			if (typeof this.room.getSelf === "function") {
-				this.room.getSelf().then((selfInfo) => {
+			if (typeof this.park.getSelf === "function") {
+				this.park.getSelf().then((selfInfo) => {
 					if (!this.isDestroyed && selfInfo?.peerId) {
 						this.selfPeerId = selfInfo.peerId;
 						if (this.getConnectedPeerIds().length > 0) {
 							this.broadcastAwareness();
 						}
 					}
-				}).catch(() => {});
+				}).catch(() => { });
 			}
 
 			// Register actions via bridge (supporting Trystero 0.27+ and legacy)
-			const syncAction = createActionBridge(this.room, "y-sync");
-			const awarenessAction = createActionBridge(this.room, "y-awareness");
-			const assetAction = createActionBridge(this.room, "y-asset");
+			const syncAction = createActionBridge(this.park, "y-sync");
+			const awarenessAction = createActionBridge(this.park, "y-awareness");
+			const assetAction = createActionBridge(this.park, "y-asset");
 
 			this._sendSync = (data, targetPeerId) => syncAction.send(data, targetPeerId);
 			this._sendAwareness = (data, targetPeerId) => awarenessAction.send(data, targetPeerId);
@@ -569,16 +569,16 @@
 			};
 
 			// When peer joins or upgrades from virtual/pending to active:
-			if (typeof this.room.onPeerJoin === "function") {
-				this.room.onPeerJoin(handlePeerConnected);
+			if (typeof this.park.onPeerJoin === "function") {
+				this.park.onPeerJoin(handlePeerConnected);
 			}
-			if (typeof this.room.onPeerActivated === "function") {
-				this.room.onPeerActivated(handlePeerConnected);
+			if (typeof this.park.onPeerActivated === "function") {
+				this.park.onPeerActivated(handlePeerConnected);
 			}
 
 			// When peer leaves:
-			if (typeof this.room.onPeerLeave === "function") {
-				this.room.onPeerLeave((context) => {
+			if (typeof this.park.onPeerLeave === "function") {
+				this.park.onPeerLeave((context) => {
 					const peerId = typeof context === "string" ? context : (context?.peerId || "");
 					if (!peerId) return;
 					console.log(`[KeepLocalCollab] Peer disconnected: ${peerId}`);
@@ -594,10 +594,10 @@
 				});
 			}
 
-			// Listen for room level errors
-			if (typeof this.room.onError === "function") {
-				this.room.onError((err) => {
-					console.warn("[KeepLocalCollab] Room status/warning:", err?.message || err);
+			// Listen for park level errors
+			if (typeof this.park.onError === "function") {
+				this.park.onError((err) => {
+					console.warn("[KeepLocalCollab] Park status/warning:", err?.message || err);
 				});
 			}
 
@@ -646,7 +646,7 @@
 				}
 			});
 
-			// Handle incoming awareness (direct + relayed gossip for multi-peer rooms)
+			// Handle incoming awareness (direct + relayed gossip for multi-peer parks)
 			awarenessAction.on((data, peerId) => {
 				if (this.isDestroyed || !data) return;
 				const actualPeerId = peerId || data.peerId || "";
@@ -956,13 +956,13 @@
 			if (this.ydoc && this._docUpdateHandler) {
 				this.ydoc.off("update", this._docUpdateHandler);
 			}
-			if (this.room) {
+			if (this.park) {
 				try {
-					if (typeof this.room.leave === "function") {
-						this.room.leave().catch(() => {});
+					if (typeof this.park.leave === "function") {
+						this.park.leave().catch(() => { });
 					}
 				} catch (_) { }
-				this.room = null;
+				this.park = null;
 			}
 			this.peers.clear();
 			if (this.onStatusChange) this.onStatusChange("disconnected", 0);
@@ -979,7 +979,7 @@
 			this.provider = null;
 			this.ydoc = null;
 			this.yText = null;
-			this.activeRoomId = null;
+			this.activeParkId = null;
 			this.activeFileId = null;
 			this.activeScope = "note"; // "note" | "workspace"
 			this.activePassword = "";
@@ -1100,17 +1100,17 @@
 		}
 
 		isActive() {
-			return !!(this.provider && this.activeRoomId);
+			return !!(this.provider && this.activeParkId);
 		}
 
-		getActiveRoomId() {
-			return this.activeRoomId;
+		getActiveParkId() {
+			return this.activeParkId;
 		}
 
 		/**
 		 * Start hosting a live collaboration session (Note or Entire Workspace)
 		 */
-		async startHostSession(roomId, password = "", strategy = "torrent", scope = "note", targetOptions = null) {
+		async startHostSession(parkId, password = "", strategy = "torrent", scope = "note", targetOptions = null) {
 			const isLanIp = typeof window !== "undefined" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1";
 			const isSecure = (typeof window !== "undefined" && window.isSecureContext) || (typeof crypto !== "undefined" && !!crypto?.subtle);
 			if (!isSecure && isLanIp) {
@@ -1145,7 +1145,7 @@
 
 			this.leaveSession();
 
-			this.activeRoomId = roomId.trim();
+			this.activeParkId = parkId.trim();
 			this.activePassword = password || "";
 			this.isHost = true;
 			this.activeStrategy = strategy;
@@ -1164,7 +1164,7 @@
 			const collabLib = global.KeepLocalCollab;
 			this.ydoc = new collabLib.Y.Doc();
 
-			const restoredYDoc = targetOptions?.resumeYDoc ? this._restoreYDocState(this.activeRoomId) : false;
+			const restoredYDoc = targetOptions?.resumeYDoc ? this._restoreYDocState(this.activeParkId) : false;
 
 			const metaMap = this.ydoc.getMap("meta");
 			const existingStartedAt = metaMap.get("startedAt") || this._localJoinedAt;
@@ -1252,32 +1252,32 @@
 			}
 			if (api?.refreshCollabPresenceUI) api.refreshCollabPresenceUI();
 
-			console.log(`[KeepLocalCollab] Host session started on room: ${roomId} (scope: ${this.activeScope})`);
+			console.log(`[KeepLocalCollab] Host session started on park: ${parkId} (scope: ${this.activeScope})`);
 			return true;
 		}
 
 		/**
 		 * Join an existing live collaboration session (auto-discovers scope, workspace name, and real file names)
 		 */
-		async joinSession(roomId, password = "", strategy = "torrent", scope = "note", wsName = "", targetOptions = null) {
-			if (!roomId || !roomId.trim()) return false;
+		async joinSession(parkId, password = "", strategy = "torrent", scope = "note", wsName = "", targetOptions = null) {
+			if (!parkId || !parkId.trim()) return false;
 			this.leaveSession();
 
-			const cleanRoomId = roomId.trim();
-			this.activeRoomId = cleanRoomId;
+			const cleanParkId = parkId.trim();
+			this.activeParkId = cleanParkId;
 			this.activePassword = password || "";
 			this.isHost = false;
 			this.activeStrategy = strategy;
 			this.activeScope = scope || "note";
 			this._joinInitialized = false;
 			this._pendingMetaReconcile = false;
-			this._joinNameHint = (wsName && !wsName.startsWith("room-")) ? wsName : "";
+			this._joinNameHint = (wsName && !wsName.startsWith("park-") && !wsName.startsWith("park-")) ? wsName : "";
 			this._localJoinedAt = Date.now();
 
 			const collabLib = global.KeepLocalCollab;
 			this.ydoc = new collabLib.Y.Doc();
 
-			const restoredYDoc = targetOptions?.resumeYDoc ? this._restoreYDocState(cleanRoomId) : false;
+			const restoredYDoc = targetOptions?.resumeYDoc ? this._restoreYDocState(cleanParkId) : false;
 
 			this._setupProvider(password, strategy);
 			this._bindWorkspaceObserver();
@@ -1298,7 +1298,7 @@
 			};
 
 			const finalizeJoin = async (fromFallback = false) => {
-				if (this._joinInitialized || !this.ydoc || this.activeRoomId !== cleanRoomId) return;
+				if (this._joinInitialized || !this.ydoc || this.activeParkId !== cleanParkId) return;
 				this._joinInitialized = true;
 				if (this._joinTimeoutTimer) {
 					clearTimeout(this._joinTimeoutTimer);
@@ -1323,10 +1323,10 @@
 					this._workspaceBootstrapInProgress = true;
 					try {
 						if (api && typeof api.ensureCollabWorkspace === "function") {
-							await api.ensureCollabWorkspace(discoveredWsName, cleanRoomId, {
+							await api.ensureCollabWorkspace(discoveredWsName, cleanParkId, {
 								hostName,
 								scope: "workspace",
-								displayRoomId: cleanRoomId,
+								displayParkId: cleanParkId,
 								strategy: discoveredStrategy,
 								startedAt: discoveredStartedAt
 							});
@@ -1359,10 +1359,10 @@
 				} else {
 					const initialTitle = metaMap.get("fileName") || this._joinNameHint || "Shared Note";
 					if (api && typeof api.ensureCollabWorkspace === "function") {
-						await api.ensureCollabWorkspace(initialTitle, `note_${cleanRoomId}`, {
+						await api.ensureCollabWorkspace(initialTitle, `note_${cleanParkId}`, {
 							hostName,
 							scope: "note",
-							displayRoomId: cleanRoomId,
+							displayParkId: cleanParkId,
 							strategy: discoveredStrategy,
 							startedAt: discoveredStartedAt
 						});
@@ -1379,10 +1379,10 @@
 					const discoveredFileName = metaMap.get("fileName") || this._joinNameHint || prevRealFile?.name || "Shared_Note.md";
 
 					if (api && typeof api.ensureCollabWorkspace === "function" && discoveredFileName !== initialTitle) {
-						await api.ensureCollabWorkspace(discoveredFileName, `note_${cleanRoomId}`, {
+						await api.ensureCollabWorkspace(discoveredFileName, `note_${cleanParkId}`, {
 							hostName,
 							scope: "note",
-							displayRoomId: cleanRoomId,
+							displayParkId: cleanParkId,
 							strategy: discoveredStrategy,
 							startedAt: discoveredStartedAt
 						});
@@ -1431,22 +1431,22 @@
 					this._renderPeers(this.getPeersList());
 				}
 				if (api?.refreshCollabPresenceUI) api.refreshCollabPresenceUI();
-				console.log(`[KeepLocalCollab] Joined session on room: ${cleanRoomId} (scope: ${this.activeScope})`);
+				console.log(`[KeepLocalCollab] Joined session on park: ${cleanParkId} (scope: ${this.activeScope})`);
 			};
 
 			if (restoredYDoc && hasCompleteMeta()) {
 				await finalizeJoin(false);
 			} else {
 				const onBootstrapUpdate = () => {
-					if (hasCompleteMeta() && !this._joinInitialized && this.activeRoomId === cleanRoomId) {
+					if (hasCompleteMeta() && !this._joinInitialized && this.activeParkId === cleanParkId) {
 						finalizeJoin(false);
 					}
 				};
 				this._joinDocListener = onBootstrapUpdate;
 				this.ydoc.on("update", onBootstrapUpdate);
-				// Fallback if peer takes longer or room is empty (late metadata auto-reconciles on arrival)
+				// Fallback if peer takes longer or park is empty (late metadata auto-reconciles on arrival)
 				this._joinTimeoutTimer = setTimeout(() => {
-					if (!this._joinInitialized && this.activeRoomId === cleanRoomId) {
+					if (!this._joinInitialized && this.activeParkId === cleanParkId) {
 						finalizeJoin(true);
 					}
 				}, 5000);
@@ -1582,7 +1582,7 @@
 		}
 
 		_setupProvider(password, strategy) {
-			this.provider = new KeepLocalTrysteroProvider(this.activeRoomId, this.ydoc, {
+			this.provider = new KeepLocalTrysteroProvider(this.activeParkId, this.ydoc, {
 				strategy,
 				password,
 				userMeta: { ...this.userMeta, isHost: this.isHost },
@@ -2021,10 +2021,10 @@
 				this._workspaceBootstrapInProgress = true;
 				try {
 					if (api?.ensureCollabWorkspace) {
-						await api.ensureCollabWorkspace(wsName, this.activeRoomId, {
+						await api.ensureCollabWorkspace(wsName, this.activeParkId, {
 							hostName,
 							scope: "workspace",
-							displayRoomId: this.activeRoomId,
+							displayParkId: this.activeParkId,
 							strategy: discoveredStrategy,
 							startedAt: discoveredStartedAt
 						});
@@ -2057,8 +2057,8 @@
 				const syncedContent = this.yText.toString();
 				if (api && typeof api.reconcileCollabFile === "function") {
 					this.activeFileId = await api.reconcileCollabFile(this.activeFileId, realFileName, syncedContent, {
-						roomId: `note_${this.activeRoomId}`,
-						displayRoomId: this.activeRoomId,
+						parkId: `note_${this.activeParkId}`,
+						displayParkId: this.activeParkId,
 						hostName,
 						strategy: discoveredStrategy,
 						startedAt: discoveredStartedAt
@@ -2159,8 +2159,8 @@
 			}
 
 			return {
-				roomId: this.activeRoomId,
-				roomKey: this.activeScope === "note" && this.activeRoomId ? `note_${this.activeRoomId}` : this.activeRoomId,
+				parkId: this.activeParkId,
+				parkKey: this.activeScope === "note" && this.activeParkId ? `note_${this.activeParkId}` : this.activeParkId,
 				isHost: !!this.isHost,
 				workspaceId: this._hostWorkspaceId || null,
 				scope: (metaMap && metaMap.get("scope")) || this.activeScope,
@@ -2192,8 +2192,8 @@
 			api.updateCollabWorkspaceInfo({
 				isHost: snap.isHost,
 				workspaceId: snap.workspaceId,
-				roomKey: snap.roomKey,
-				displayRoomId: snap.roomId,
+				parkKey: snap.parkKey,
+				displayParkId: snap.parkId,
 				scope: snap.scope,
 				strategy: snap.strategy,
 				hostName: snap.hostName,
@@ -2869,10 +2869,10 @@
 		}
 
 		/**
-		 * Leave current collaboration room
+		 * Leave current collaboration park
 		 */
 		leaveSession() {
-			const prevRoomId = this.activeRoomId;
+			const prevParkId = this.activeParkId;
 			if (this.isHost && this.ydoc) {
 				try {
 					this.ydoc.getMap("meta").set("ended", true);
@@ -2905,7 +2905,7 @@
 			this._pendingMetaReconcile = false;
 			this._workspaceBootstrapInProgress = false;
 			this._joinNameHint = "";
-			this.activeRoomId = null;
+			this.activeParkId = null;
 			this.activeFileId = null;
 			this.activePassword = "";
 			this._lastLocalCursor = null;
@@ -2926,7 +2926,7 @@
 
 			this._updateUIState();
 			this._cleanUrlHash();
-			this._clearSessionState(prevRoomId);
+			this._clearSessionState(prevParkId);
 			if (global.KeepLocalAPI?.refreshCollabPresenceUI) {
 				global.KeepLocalAPI.refreshCollabPresenceUI();
 			}
@@ -2934,25 +2934,25 @@
 		}
 
 		_bindYDocPersistence() {
-			if (!this.ydoc || !this.activeRoomId || typeof sessionStorage === "undefined") return;
+			if (!this.ydoc || !this.activeParkId || typeof sessionStorage === "undefined") return;
 			const persist = () => {
-				if (!this.ydoc || !this.activeRoomId) return;
+				if (!this.ydoc || !this.activeParkId) return;
 				try {
 					const collabLib = global.KeepLocalCollab;
 					const bytes = collabLib.Y.encodeStateAsUpdate(this.ydoc);
 					let binary = "";
 					for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-					sessionStorage.setItem(`keeplocal_ydoc_${this.activeRoomId}`, btoa(binary));
+					sessionStorage.setItem(`keeplocal_ydoc_${this.activeParkId}`, btoa(binary));
 				} catch (_) { }
 			};
 			persist();
 			this.ydoc.on("update", persist);
 		}
 
-		_restoreYDocState(roomId) {
-			if (!this.ydoc || !roomId || typeof sessionStorage === "undefined") return false;
+		_restoreYDocState(parkId) {
+			if (!this.ydoc || !parkId || typeof sessionStorage === "undefined") return false;
 			try {
-				const raw = sessionStorage.getItem(`keeplocal_ydoc_${roomId}`);
+				const raw = sessionStorage.getItem(`keeplocal_ydoc_${parkId}`);
 				if (!raw) return false;
 				const binary = atob(raw);
 				const bytes = new Uint8Array(binary.length);
@@ -2966,12 +2966,12 @@
 		}
 
 		_saveSessionState(password = "") {
-			if (typeof sessionStorage === "undefined" || !this.activeRoomId) return;
+			if (typeof sessionStorage === "undefined" || !this.activeParkId) return;
 			try {
 				const api = global.KeepLocalAPI;
 				const activeWs = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
 				sessionStorage.setItem("keeplocal_collab_session", JSON.stringify({
-					roomId: this.activeRoomId,
+					parkId: this.activeParkId,
 					scope: this.activeScope,
 					isHost: !!this.isHost,
 					strategy: this.activeStrategy || "torrent",
@@ -2983,11 +2983,11 @@
 			} catch (_) { }
 		}
 
-		_clearSessionState(roomId = null) {
+		_clearSessionState(parkId = null) {
 			if (typeof sessionStorage === "undefined") return;
 			try {
 				sessionStorage.removeItem("keeplocal_collab_session");
-				if (roomId) sessionStorage.removeItem(`keeplocal_ydoc_${roomId}`);
+				if (parkId) sessionStorage.removeItem(`keeplocal_ydoc_${parkId}`);
 			} catch (_) { }
 		}
 
@@ -3137,8 +3137,8 @@
 		}
 
 		_updateUrlHash() {
-			if (!this.activeRoomId) return;
-			const hash = `#/collab/${this.activeScope}/${encodeURIComponent(this.activeRoomId)}`;
+			if (!this.activeParkId) return;
+			const hash = `#/collab/${this.activeScope}/${encodeURIComponent(this.activeParkId)}`;
 			if (window.location.hash !== hash) {
 				window.history.replaceState(null, "", hash);
 			}
@@ -3151,15 +3151,15 @@
 		}
 
 		/**
-		 * Parse room information from URL on app launch
+		 * Parse park information from URL on app launch
 		 */
 		checkUrlForSession() {
 			const hash = window.location.hash;
 			const search = window.location.search;
 
-			let roomId = null;
+			let parkId = null;
 			let scope = "note";
-			let password = "";
+			let requiresPassword = false;
 			let wsName = "";
 
 			if (hash.startsWith("#/collab/")) {
@@ -3175,29 +3175,29 @@
 
 				if (pathPart.startsWith("workspace/")) {
 					scope = "workspace";
-					roomId = decodeURIComponent(pathPart.replace("workspace/", ""));
+					parkId = decodeURIComponent(pathPart.replace("workspace/", ""));
 				} else if (pathPart.startsWith("note/")) {
 					scope = "note";
-					roomId = decodeURIComponent(pathPart.replace("note/", ""));
+					parkId = decodeURIComponent(pathPart.replace("note/", ""));
 				} else {
-					roomId = decodeURIComponent(pathPart);
+					parkId = decodeURIComponent(pathPart);
 				}
 
 				if (queryPart) {
 					const params = new URLSearchParams(queryPart);
-					if (params.get("key")) password = params.get("key");
+					if (params.get("locked") === "1") requiresPassword = true;
 					if (params.get("name")) wsName = params.get("name");
 					if (params.get("scope")) scope = params.get("scope");
 				}
 			} else if (search.includes("collab=")) {
 				const params = new URLSearchParams(search);
-				roomId = params.get("collab");
-				password = params.get("key") || "";
+				parkId = params.get("collab");
+				requiresPassword = params.get("locked") === "1";
 				scope = params.get("scope") || "note";
 				wsName = params.get("name") || "";
 			}
 
-			if (roomId) {
+			if (parkId) {
 				let saved = null;
 				try {
 					if (typeof sessionStorage !== "undefined") {
@@ -3206,12 +3206,12 @@
 					}
 				} catch (_) { }
 
-				if (saved && saved.roomId === roomId) {
+				if (saved && saved.parkId === parkId && (!requiresPassword || saved.password)) {
 					setTimeout(async () => {
 						if (saved.isHost) {
 							await this.startHostSession(
-								saved.roomId,
-								saved.password || password,
+								saved.parkId,
+								saved.password || "",
 								saved.strategy || "torrent",
 								saved.scope || scope,
 								{
@@ -3222,8 +3222,8 @@
 							);
 						} else {
 							await this.joinSession(
-								saved.roomId,
-								saved.password || password,
+								saved.parkId,
+								saved.password || "",
 								saved.strategy || "torrent",
 								saved.scope || scope,
 								saved.wsName || wsName,
@@ -3235,7 +3235,7 @@
 				}
 
 				setTimeout(() => {
-					this.openModal({ initialRoomId: roomId, initialPassword: password, scope, wsName });
+					this.openModal({ initialParkId: parkId, requiresPassword, scope, wsName });
 				}, 400);
 			}
 		}
@@ -3287,6 +3287,15 @@
 				const passEl = document.getElementById("collabHostPassword");
 				if (stratEl) stratEl.addEventListener("change", () => this._updateAdvancedSummary());
 				if (passEl) passEl.addEventListener("input", () => this._updateAdvancedSummary());
+
+				const joinParkInputEl = document.getElementById("collabJoinParkId");
+				if (joinParkInputEl) {
+					joinParkInputEl.addEventListener("input", () => {
+						const val = joinParkInputEl.value || "";
+						const lockedFromUrl = (val.includes("#/collab/") || val.includes("collab=")) && /(?:[?&])locked=1(?:&|$)/.test(val);
+						this._syncJoinPasswordPrompt(lockedFromUrl);
+					});
+				}
 
 				const nameInput = document.getElementById("collabUserNameInput");
 				const hintEl = document.getElementById("collabIdentityHint");
@@ -3501,14 +3510,35 @@
 			this._syncTargetPickerScopeUI();
 		}
 
-		_buildShareLink(roomId, password = "", scope = "note", nameHint = "") {
-			const cleanRoom = encodeURIComponent(roomId || "");
+		_syncJoinPasswordPrompt(isRequired = false) {
+			if (typeof document === "undefined") return;
+			const joinParkInput = document.getElementById("collabJoinParkId");
+			const joinPassInput = document.getElementById("collabJoinPassword");
+			const joinPassHint = document.getElementById("collabJoinPasswordHint");
+			if (joinParkInput) {
+				joinParkInput.dataset.requiresPassword = isRequired ? "1" : "";
+			}
+			if (joinPassHint) {
+				joinPassHint.textContent = isRequired
+					? "Required — enter park password"
+					: "Optional (if protected)";
+				joinPassHint.classList.toggle("is-required", !!isRequired);
+			}
+			if (joinPassInput) {
+				joinPassInput.placeholder = isRequired
+					? "Enter required park password..."
+					: "Enter password if protected...";
+			}
+		}
+
+		_buildShareLink(parkId, password = "", scope = "note", nameHint = "") {
+			const cleanPark = encodeURIComponent(parkId || "");
 			const cleanScope = (scope === "workspace") ? "workspace" : "note";
 			const params = [];
 			if (nameHint) params.push(`name=${encodeURIComponent(nameHint)}`);
-			if (password) params.push(`key=${encodeURIComponent(password)}`);
+			if (password) params.push("locked=1");
 			const qs = params.length ? `?${params.join("&")}` : "";
-			return `${window.location.origin}${window.location.pathname}#/collab/${cleanScope}/${cleanRoom}${qs}`;
+			return `${window.location.origin}${window.location.pathname}#/collab/${cleanScope}/${cleanPark}${qs}`;
 		}
 
 		openModal(preset = {}) {
@@ -3538,8 +3568,8 @@
 			const joinSection = document.getElementById("collabJoinSection");
 			const activeSection = document.getElementById("collabActiveSection");
 
-			const hostRoomInput = document.getElementById("collabHostRoomId");
-			const joinRoomInput = document.getElementById("collabJoinRoomId");
+			const hostParkInput = document.getElementById("collabHostParkId");
+			const joinParkInput = document.getElementById("collabJoinParkId");
 			const joinPassInput = document.getElementById("collabJoinPassword");
 			const nameInput = document.getElementById("collabUserNameInput");
 
@@ -3589,14 +3619,14 @@
 						? (activeWs?.name || "")
 						: (activeFile?.name || "");
 					linkInput.value = this._buildShareLink(
-						this.activeRoomId,
+						this.activeParkId,
 						this.activePassword || "",
 						this.activeScope,
 						shareName
 					);
 				}
-				const activeRoomSpan = document.getElementById("collabActiveRoomText");
-				if (activeRoomSpan) activeRoomSpan.textContent = `${this.activeRoomId} (${this.activeScope})`;
+				const activeParkSpan = document.getElementById("collabActiveParkText");
+				if (activeParkSpan) activeParkSpan.textContent = `${this.activeParkId} (${this.activeScope})`;
 				this._renderPeers(this.getPeersList());
 			} else {
 				if (hostTab) hostTab.classList.remove("hidden");
@@ -3611,26 +3641,32 @@
 					this.setScope(desiredScope);
 				}
 
-				const randomSlug = "room-" + Math.random().toString(36).slice(2, 8);
-				if (hostRoomInput && !hostRoomInput.value.trim()) {
-					hostRoomInput.value = randomSlug;
+				const randomSlug = "park-" + Math.random().toString(36).slice(2, 8);
+				if (hostParkInput && !hostParkInput.value.trim()) {
+					hostParkInput.value = randomSlug;
 				}
 
-				if (preset.initialRoomId || preset.tab === "join") {
+				if (preset.initialParkId || preset.tab === "join") {
 					// Switch to join tab
 					if (hostTab) hostTab.classList.remove("active");
 					if (joinTab) joinTab.classList.add("active");
 					if (hostSection) hostSection.classList.add("hidden");
 					if (joinSection) joinSection.classList.remove("hidden");
-					if (joinRoomInput && preset.initialRoomId) joinRoomInput.value = preset.initialRoomId;
-					if (joinPassInput && preset.initialPassword) joinPassInput.value = preset.initialPassword;
+					if (joinParkInput && preset.initialParkId) joinParkInput.value = preset.initialParkId;
+					if (joinPassInput) joinPassInput.value = "";
+					this._syncJoinPasswordPrompt(!!preset.requiresPassword);
+					if (preset.requiresPassword && joinPassInput) {
+						setTimeout(() => joinPassInput.focus(), 60);
+					}
 				} else {
-					// Switch to host tab with generated room ID
+					// Switch to host tab with generated park ID
 					if (hostTab) hostTab.classList.add("active");
 					if (joinTab) joinTab.classList.remove("active");
 					if (hostSection) hostSection.classList.remove("hidden");
 					if (joinSection) joinSection.classList.add("hidden");
-					if (hostRoomInput) hostRoomInput.value = randomSlug;
+					if (hostParkInput) hostParkInput.value = randomSlug;
+					if (joinPassInput) joinPassInput.value = "";
+					this._syncJoinPasswordPrompt(false);
 				}
 
 				this._populateTargetPicker(preset);
@@ -3662,9 +3698,9 @@
 			if (joinTab) joinTab.classList.remove("active");
 			if (hostSection) hostSection.classList.remove("hidden");
 			if (joinSection) joinSection.classList.add("hidden");
-			const hostRoomInput = document.getElementById("collabHostRoomId");
-			if (hostRoomInput && !hostRoomInput.value.trim()) {
-				hostRoomInput.value = "room-" + Math.random().toString(36).slice(2, 8);
+			const hostParkInput = document.getElementById("collabHostParkId");
+			if (hostParkInput && !hostParkInput.value.trim()) {
+				hostParkInput.value = "park-" + Math.random().toString(36).slice(2, 8);
 			}
 		} else {
 			if (hostTab) hostTab.classList.remove("active");
@@ -3674,16 +3710,17 @@
 		}
 	};
 
-	global.generateNewRoomCode = function () {
-		const hostRoomInput = document.getElementById("collabHostRoomId");
-		if (hostRoomInput) {
-			hostRoomInput.value = "room-" + Math.random().toString(36).slice(2, 8);
+	global.generateNewParkCode = function () {
+		const hostParkInput = document.getElementById("collabHostParkId");
+		if (hostParkInput) {
+			hostParkInput.value = "park-" + Math.random().toString(36).slice(2, 8);
 		}
 	};
+	global.generateNewParkCode = global.generateNewParkCode;
 
 	global.startHostCollabFromModal = async function () {
 		const nameInput = document.getElementById("collabUserNameInput");
-		const roomInput = document.getElementById("collabHostRoomId");
+		const parkInput = document.getElementById("collabHostParkId");
 		const passInput = document.getElementById("collabHostPassword");
 		const stratInput = document.getElementById("collabHostStrategy");
 
@@ -3691,7 +3728,7 @@
 			global.KeepLocalCollabManager.saveUserMeta({ name: nameInput.value.trim() });
 		}
 
-		const roomId = roomInput?.value.trim() || ("room-" + Math.random().toString(36).slice(2, 8));
+		const parkId = parkInput?.value.trim() || ("park-" + Math.random().toString(36).slice(2, 8));
 		const password = passInput?.value.trim() || "";
 		const strategy = stratInput?.value || "torrent";
 		const scope = global.KeepLocalCollabManager.getScope() || "note";
@@ -3711,14 +3748,14 @@
 			};
 		}
 
-		const success = await global.KeepLocalCollabManager.startHostSession(roomId, password, strategy, scope, targetOptions);
+		const success = await global.KeepLocalCollabManager.startHostSession(parkId, password, strategy, scope, targetOptions);
 		if (success) {
 			const api = global.KeepLocalAPI;
 			const ws = api?.getActiveWorkspace ? api.getActiveWorkspace() : null;
 			const shareName = (scope === "workspace")
 				? (ws ? ws.name : "")
 				: (api?.getActiveFile?.()?.name || "");
-			const link = global.KeepLocalCollabManager._buildShareLink(roomId, password, scope, shareName);
+			const link = global.KeepLocalCollabManager._buildShareLink(parkId, password, scope, shareName);
 			const linkInput = document.getElementById("collabShareLinkInput");
 			if (linkInput) linkInput.value = link;
 
@@ -3736,8 +3773,8 @@
 			if (joinSection) joinSection.classList.add("hidden");
 			if (activeSection) activeSection.classList.remove("hidden");
 
-			const activeRoomSpan = document.getElementById("collabActiveRoomText");
-			if (activeRoomSpan) activeRoomSpan.textContent = `${roomId} (${scope})`;
+			const activeParkSpan = document.getElementById("collabActiveParkText");
+			if (activeParkSpan) activeParkSpan.textContent = `${parkId} (${scope})`;
 			global.KeepLocalCollabManager._renderPeers(global.KeepLocalCollabManager.getPeersList());
 			if (window.lucide) window.lucide.createIcons();
 		}
@@ -3745,7 +3782,7 @@
 
 	global.joinCollabFromModal = async function () {
 		const nameInput = document.getElementById("collabUserNameInput");
-		const roomInput = document.getElementById("collabJoinRoomId");
+		const parkInput = document.getElementById("collabJoinParkId");
 		const passInput = document.getElementById("collabJoinPassword");
 		const stratInput = document.getElementById("collabJoinStrategy");
 
@@ -3753,15 +3790,16 @@
 			global.KeepLocalCollabManager.saveUserMeta({ name: nameInput.value.trim() });
 		}
 
-		let raw = roomInput?.value.trim() || "";
+		let raw = parkInput?.value.trim() || "";
 		if (!raw) {
-			showCollabNotice("Missing Room Code", "Please enter a Room ID or paste an invite link.");
+			showCollabNotice("Missing Park Code", "Please enter a Park ID or paste an invite link.");
 			return;
 		}
 
-		let roomId = raw;
+		let parkId = raw;
 		let scope = "note";
 		let password = passInput?.value.trim() || "";
+		let requiresPassword = parkInput?.dataset?.requiresPassword === "1";
 		let wsName = "";
 
 		// If user pasted a full URL
@@ -3779,28 +3817,44 @@
 
 			if (pathPart.startsWith("workspace/")) {
 				scope = "workspace";
-				roomId = decodeURIComponent(pathPart.replace("workspace/", ""));
+				parkId = decodeURIComponent(pathPart.replace("workspace/", ""));
 			} else if (pathPart.startsWith("note/")) {
 				scope = "note";
-				roomId = decodeURIComponent(pathPart.replace("note/", ""));
+				parkId = decodeURIComponent(pathPart.replace("note/", ""));
 			} else {
-				roomId = decodeURIComponent(pathPart);
+				parkId = decodeURIComponent(pathPart);
 			}
 
 			if (queryPart) {
 				const params = new URLSearchParams(queryPart);
-				if (params.get("key")) password = params.get("key");
+				if (params.get("locked") === "1") requiresPassword = true;
 				if (params.get("name")) wsName = params.get("name");
 				if (params.get("scope")) scope = params.get("scope");
 			}
+		} else if (raw.includes("collab=")) {
+			try {
+				const parsedUrl = new URL(raw, window.location.origin);
+				const params = parsedUrl.searchParams;
+				if (params.get("collab")) parkId = params.get("collab");
+				if (params.get("locked") === "1") requiresPassword = true;
+				if (params.get("name")) wsName = params.get("name");
+				if (params.get("scope")) scope = params.get("scope");
+			} catch (_) { }
+		}
+
+		if (requiresPassword && !password) {
+			global.KeepLocalCollabManager._syncJoinPasswordPrompt(true);
+			if (passInput) passInput.focus();
+			showCollabNotice("Password Required", "This park is password protected. Please enter the park password to join.");
+			return;
 		}
 
 		const strategy = stratInput?.value || "torrent";
-		const success = await global.KeepLocalCollabManager.joinSession(roomId, password, strategy, scope, wsName);
+		const success = await global.KeepLocalCollabManager.joinSession(parkId, password, strategy, scope, wsName);
 		if (success) {
 			const linkInput = document.getElementById("collabShareLinkInput");
 			if (linkInput) {
-				linkInput.value = global.KeepLocalCollabManager._buildShareLink(roomId, password, scope, wsName);
+				linkInput.value = global.KeepLocalCollabManager._buildShareLink(parkId, password, scope, wsName);
 			}
 
 			// Close modal immediately so the user can interact directly with the collaborative canvas

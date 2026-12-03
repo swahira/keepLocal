@@ -9,14 +9,14 @@ Here is a complete analysis of the collaboration issues you observed—plus addi
    * **Empty block round-trip loss:** Pressing `Enter` in Editor.js creates an empty paragraph block. When `editorInstance.save()` runs ([js/script.js](file:///home/manishak/Documents/keepLocal/js/script.js#L4085-L4095)), `blocksToText(d)` normalizes/collapses blank lines; if `f.content` matches `yText.toString()`, `syncStringToYText()` exits early as a no-op, so the new line is never broadcast.
    * **Full re-render on block count change:** When `domBlocks.length !== newBlocks.length`, `_patchEditorJsBlocks` calls `editorInstance.render({ blocks: newBlocks })` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L789)), which resets editor focus/selection and drops unsaved empty trailing blocks.
 
-2. **Reloading asks to join again, turns the Host into a Writer, and switches to `Collab_<roomId>.md`**
-   * **No session role persistence:** `_updateUrlHash()` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L1340-L1346)) only writes `#/collab/<scope>/<roomId>` to the URL—it does not save whether you were the **Host** or **Joiner**, nor the original `workspaceId` / `fileId`.
-   * **Unconditional Join prompt on reload:** On reload, `checkUrlForSession()` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L1357-L1406)) sees `#/collab/...` and always opens the **Join Room** modal.
-   * **Host becomes Writer on `Collab_<roomId>.md`:** If the Host clicks **Join Room**, `joinSession()` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L558-L603)) sets `this.isHost = false` and creates/opens `Collab_<roomId>.md` instead of resuming the original note.
+2. **Reloading asks to join again, turns the Host into a Writer, and switches to `Collab_<parkId>.md`**
+   * **No session role persistence:** `_updateUrlHash()` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L1340-L1346)) only writes `#/collab/<scope>/<parkId>` to the URL—it does not save whether you were the **Host** or **Joiner**, nor the original `workspaceId` / `fileId`.
+   * **Unconditional Join prompt on reload:** On reload, `checkUrlForSession()` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L1357-L1406)) sees `#/collab/...` and always opens the **Join Park** modal.
+   * **Host becomes Writer on `Collab_<parkId>.md`:** If the Host clicks **Join Park**, `joinSession()` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L558-L603)) sets `this.isHost = false` and creates/opens `Collab_<parkId>.md` instead of resuming the original note.
 
 3. **No dedicated "Shared with Me" section on the Welcome Screen (Joiner vs. Owner)**
    * `renderWorkspaceCards()` ([js/script.js](file:///home/manishak/Documents/keepLocal/js/script.js#L494-L550)) mixes `ws.isCollab === true` workspaces into the same `#workspacesList` grid as the user's own workspaces.
-   * For `note`-scoped joins, `joinSession()` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L580-L602)) drops `Collab_<roomId>.md` directly into the joiner's own `workspaces[0]` instead of isolating joined notes/workspaces into a separate **Shared with Me** section visible only on the joiner's Welcome screen.
+   * For `note`-scoped joins, `joinSession()` ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L580-L602)) drops `Collab_<parkId>.md` directly into the joiner's own `workspaces[0]` instead of isolating joined notes/workspaces into a separate **Shared with Me** section visible only on the joiner's Welcome screen.
 
 ---
 
@@ -33,7 +33,7 @@ Here is a complete analysis of the collaboration issues you observed—plus addi
    * `_applyRemoteUpdate()` uses a fixed `450ms` `isApplyingRemote` cooldown ([js/collab.js](file:///home/manishak/Documents/keepLocal/js/collab.js#L729-L732)), while `script.js` checks `lastLocalUserEditTime < 2500` ([js/script.js](file:///home/manishak/Documents/keepLocal/js/script.js#L4092)). Slow `editorInstance.render()` calls can still trigger `onChange` after `450ms` and echo remote updates back.
 
 7. **No Host-ended / Peer-disconnected feedback**
-   * When the Host leaves (`leaveSession()`), connected peers remain in an active-looking session showing `0 peers` with no notice that the host closed the room.
+   * When the Host leaves (`leaveSession()`), connected peers remain in an active-looking session showing `0 peers` with no notice that the host closed the park.
 
 ---
 

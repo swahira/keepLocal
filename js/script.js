@@ -503,9 +503,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 		if (sharedBadge) sharedBadge.textContent = sharedWorkspaces.length;
 
 		if (sharedSection && sharedList) {
+			const sortedShared = [...sharedWorkspaces].sort((a, b) =>
+				(b.lastOpenedAt || b.collabLastActiveAt || b.collabJoinedAt || 0) -
+				(a.lastOpenedAt || a.collabLastActiveAt || a.collabJoinedAt || 0)
+			);
 			const filteredShared = wsCardSearchQuery
-				? sharedWorkspaces.filter(w => w.name.toLowerCase().includes(wsCardSearchQuery))
-				: sharedWorkspaces;
+				? sortedShared.filter(w => w.name.toLowerCase().includes(wsCardSearchQuery))
+				: sortedShared;
 			sharedSection.classList.toggle("hidden", filteredShared.length === 0);
 			for (const ws of filteredShared) {
 				sharedList.appendChild(buildWorkspaceCard(ws));
@@ -636,7 +640,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 	};
 
 	window.closeAllOverflowMenus = function () {
-		document.querySelectorAll(".overflow-menu").forEach(m => m.classList.add("hidden"));
+		document.querySelectorAll(".overflow-menu").forEach(m => {
+			m.classList.add("hidden");
+			m.classList.remove("flip-up");
+		});
+		document.querySelectorAll(".ws-card.menu-open").forEach(c => c.classList.remove("menu-open"));
 	};
 
 	window.toggleExplorerMenu = function (e) {
@@ -654,7 +662,28 @@ document.addEventListener("DOMContentLoaded", async () => {
 		if (!menu) return;
 		const wasHidden = menu.classList.contains("hidden");
 		window.closeAllOverflowMenus();
-		if (wasHidden) menu.classList.remove("hidden");
+		if (wasHidden) {
+			const card = menu.closest(".ws-card");
+			if (card) card.classList.add("menu-open");
+			menu.classList.remove("hidden", "flip-up");
+
+			const menuRect = menu.getBoundingClientRect();
+			const scrollBody = menu.closest(".welcome-right-body");
+			const scrollRect = scrollBody ? scrollBody.getBoundingClientRect() : null;
+			const maxBottom = scrollRect
+				? Math.min(window.innerHeight, scrollRect.bottom)
+				: window.innerHeight;
+			const minTop = scrollRect ? Math.max(0, scrollRect.top) : 0;
+
+			if (menuRect.bottom > maxBottom - 8) {
+				const btnRect = menu.parentElement?.getBoundingClientRect();
+				if (btnRect && btnRect.top - menuRect.height - 6 >= minTop) {
+					menu.classList.add("flip-up");
+				} else if (scrollBody && typeof scrollBody.scrollBy === "function") {
+					scrollBody.scrollBy({ top: menuRect.bottom - maxBottom + 16, behavior: "smooth" });
+				}
+			}
+		}
 	};
 
 	document.addEventListener("click", () => {
@@ -787,12 +816,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 	function getWorkspaceCollabSnapshot(ws) {
 		const mgr = window.KeepLocalCollabManager;
-		const displayRoomId = ws.collabDisplayRoomId || (ws.collabRoomId ? String(ws.collabRoomId).replace(/^note_/, "") : "");
+		const displayParkId = ws.collabDisplayParkId || (ws.collabParkId ? String(ws.collabParkId).replace(/^note_/, "") : "");
 		const mgrActive = !!(mgr && typeof mgr.isActive === "function" && mgr.isActive());
-		const mgrRoomId = mgrActive && typeof mgr.getActiveRoomId === "function" ? mgr.getActiveRoomId() : "";
+		const mgrParkId = mgrActive && typeof mgr.getActiveParkId === "function" ? mgr.getActiveParkId() : "";
 		const isLiveSession = !!(mgrActive && (
-			(displayRoomId && mgrRoomId === displayRoomId) ||
-			(ws.id === activeWsId && (ws.isCollab || (mgr.isHost && displayRoomId === mgrRoomId)))
+			(displayParkId && mgrParkId === displayParkId) ||
+			(ws.id === activeWsId && (ws.isCollab || (mgr.isHost && displayParkId === mgrParkId)))
 		));
 
 		let livePeers = [];
@@ -845,16 +874,16 @@ document.addEventListener("DOMContentLoaded", async () => {
 		const onlineCount = isLiveSession ? members.filter(m => m.online).length : 0;
 		const hostMember = members.find(m => m.isHost);
 		const hostName = liveHostName || ws.sharedBy || hostMember?.name || "";
-		const scope = liveScope || ws.collabScope || (ws.collabRoomId && String(ws.collabRoomId).startsWith("note_") ? "note" : "workspace");
+		const scope = liveScope || ws.collabScope || (ws.collabParkId && String(ws.collabParkId).startsWith("note_") ? "note" : "workspace");
 		const strategy = liveStrategy || ws.collabStrategy || "";
 		const startedAt = liveStartedAt || ws.collabStartedAt || null;
 		const joinedAt = ws.collabJoinedAt || ws.createdAt || startedAt || null;
 		const lastActiveAt = ws.collabLastActiveAt || ws.lastOpenedAt || ws.createdAt || null;
 
 		return {
-			displayRoomId,
+			displayParkId,
 			isLiveSession,
-			hasCollabInfo: !!(ws.isCollab || displayRoomId || members.length > 0 || isLiveSession),
+			hasCollabInfo: !!(ws.isCollab || displayParkId || members.length > 0 || isLiveSession),
 			hostName,
 			scope,
 			strategy,
@@ -914,7 +943,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 		let html = "";
 		if (snap.hasCollabInfo) {
 			const hostDisplay = snap.hostName || "Unknown";
-			const roomDisplay = snap.displayRoomId || "—";
+			const parkDisplay = snap.displayParkId || "—";
 			const primaryTime = ws.isCollab ? (snap.joinedAt || snap.startedAt) : (snap.startedAt || snap.joinedAt);
 			const primaryLabel = ws.isCollab ? "Joined On" : "Session Started";
 			let primarySub = primaryTime ? timeAgo(primaryTime) : "Not recorded";
@@ -975,10 +1004,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 						<div class="ws-info-subvalue">${snap.isLiveSession ? "Active P2P session" : "Session host"}</div>
 					</div>
 					<div class="ws-info-item">
-						<div class="ws-info-label">Room ID</div>
+						<div class="ws-info-label">Park ID</div>
 						<div class="ws-info-value-row">
-							<span class="ws-info-value mono" title="${escHtml(roomDisplay)}">${escHtml(roomDisplay)}</span>
-							${snap.displayRoomId ? `<button type="button" class="ws-info-copy-btn" data-copy="${escHtml(snap.displayRoomId)}" onclick="copyWorkspaceInfoValue(this.dataset.copy, this)"><i data-lucide="copy" size="12"></i><span>Copy</span></button>` : ""}
+							<span class="ws-info-value mono" title="${escHtml(parkDisplay)}">${escHtml(parkDisplay)}</span>
+							${snap.displayParkId ? `<button type="button" class="ws-info-copy-btn" data-copy="${escHtml(snap.displayParkId)}" onclick="copyWorkspaceInfoValue(this.dataset.copy, this)"><i data-lucide="copy" size="12"></i><span>Copy</span></button>` : ""}
 						</div>
 						<div class="ws-info-subvalue">${escHtml(scopeLabel)} · ${escHtml(getCollabStrategyLabel(snap.strategy))}</div>
 					</div>
@@ -4560,7 +4589,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 	let editorRenderQueue = Promise.resolve();
 	function runEditorRender(taskFn) {
 		const next = editorRenderQueue.then(() => taskFn(), () => taskFn());
-		editorRenderQueue = next.catch(() => {});
+		editorRenderQueue = next.catch(() => { });
 		return next;
 	}
 
@@ -6144,10 +6173,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 		getActiveWorkspace: () => workspaces.find(w => w.id === activeWsId) || null,
 		openWorkspace: async (id) => openWorkspace(id),
 		renderWorkspaceCards: () => renderWorkspaceCards(),
-		ensureCollabWorkspace: async (wsName, roomId, extraMeta = {}) => {
-			let target = workspaces.find(w => w.isCollab && w.collabRoomId === roomId);
+		ensureCollabWorkspace: async (wsName, parkId, extraMeta = {}) => {
+			let target = workspaces.find(w => w.isCollab && w.collabParkId === parkId);
 			const now = Date.now();
-			const cleanDisplayId = extraMeta.displayRoomId || String(roomId).replace(/^note_/, "");
+			const cleanDisplayId = extraMeta.displayParkId || String(parkId).replace(/^note_/, "");
 			if (!target) {
 				const cleanName = (wsName || "").trim() || "Shared Workspace";
 				target = {
@@ -6158,8 +6187,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 					folderName: null,
 					fileCount: 0,
 					isCollab: true,
-					collabRoomId: roomId,
-					collabDisplayRoomId: cleanDisplayId,
+					collabParkId: parkId,
+					collabDisplayParkId: cleanDisplayId,
 					sharedBy: extraMeta.hostName || "",
 					collabScope: extraMeta.scope || "workspace",
 					collabStrategy: extraMeta.strategy || "",
@@ -6175,7 +6204,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 				let changed = false;
 				if (wsName && target.name !== wsName) { target.name = wsName; changed = true; }
 				if (extraMeta.hostName && target.sharedBy !== extraMeta.hostName) { target.sharedBy = extraMeta.hostName; changed = true; }
-				if (cleanDisplayId && target.collabDisplayRoomId !== cleanDisplayId) { target.collabDisplayRoomId = cleanDisplayId; changed = true; }
+				if (cleanDisplayId && target.collabDisplayParkId !== cleanDisplayId) { target.collabDisplayParkId = cleanDisplayId; changed = true; }
 				if (extraMeta.scope && target.collabScope !== extraMeta.scope) { target.collabScope = extraMeta.scope; changed = true; }
 				if (extraMeta.strategy && target.collabStrategy !== extraMeta.strategy) { target.collabStrategy = extraMeta.strategy; changed = true; }
 				if (extraMeta.startedAt && !target.collabStartedAt) { target.collabStartedAt = extraMeta.startedAt; changed = true; }
@@ -6199,8 +6228,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 			if (targetWs) {
 				let changed = false;
 				if (targetWs.name !== realName) { targetWs.name = realName; changed = true; }
-				if (extraMeta.roomId && targetWs.collabRoomId !== extraMeta.roomId) { targetWs.collabRoomId = extraMeta.roomId; changed = true; }
-				if (extraMeta.displayRoomId && targetWs.collabDisplayRoomId !== extraMeta.displayRoomId) { targetWs.collabDisplayRoomId = extraMeta.displayRoomId; changed = true; }
+				if (extraMeta.parkId && targetWs.collabParkId !== extraMeta.parkId) { targetWs.collabParkId = extraMeta.parkId; changed = true; }
+				if (extraMeta.displayParkId && targetWs.collabDisplayParkId !== extraMeta.displayParkId) { targetWs.collabDisplayParkId = extraMeta.displayParkId; changed = true; }
 				if (extraMeta.hostName && targetWs.sharedBy !== extraMeta.hostName) { targetWs.sharedBy = extraMeta.hostName; changed = true; }
 				if (extraMeta.strategy && targetWs.collabStrategy !== extraMeta.strategy) { targetWs.collabStrategy = extraMeta.strategy; changed = true; }
 				if (extraMeta.startedAt && !targetWs.collabStartedAt) { targetWs.collabStartedAt = extraMeta.startedAt; changed = true; }
@@ -6366,13 +6395,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 					|| workspaces.find(w => w.id === activeWsId && !w.isCollab)
 					|| workspaces.find(w => w.id === activeWsId);
 			} else {
-				target = (info.roomKey ? workspaces.find(w => w.isCollab && w.collabRoomId === info.roomKey) : null)
+				target = (info.parkKey ? workspaces.find(w => w.isCollab && w.collabParkId === info.parkKey) : null)
 					|| workspaces.find(w => w.id === activeWsId && w.isCollab);
 			}
 			if (!target) return;
 
 			let changed = false;
-			if (info.displayRoomId && target.collabDisplayRoomId && target.collabDisplayRoomId !== info.displayRoomId) {
+			if (info.displayParkId && target.collabDisplayParkId && target.collabDisplayParkId !== info.displayParkId) {
 				target.collabMembers = [];
 				target.collabStartedAt = null;
 				target.collabJoinedAt = null;
@@ -6382,12 +6411,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 				target.sharedBy = info.hostName;
 				changed = true;
 			}
-			if (info.displayRoomId && target.collabDisplayRoomId !== info.displayRoomId) {
-				target.collabDisplayRoomId = info.displayRoomId;
+			if (info.displayParkId && target.collabDisplayParkId !== info.displayParkId) {
+				target.collabDisplayParkId = info.displayParkId;
 				changed = true;
 			}
-			if (info.roomKey && !target.isCollab && target.collabRoomId !== info.roomKey) {
-				target.collabRoomId = info.roomKey;
+			if (info.parkKey && !target.isCollab && target.collabParkId !== info.parkKey) {
+				target.collabParkId = info.parkKey;
 				changed = true;
 			}
 			if (info.scope && target.collabScope !== info.scope) {

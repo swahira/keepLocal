@@ -21,9 +21,9 @@ console.log("Running KeepLocal Collaboration unit tests...\n");
 assert.ok(collabLib, "KeepLocalCollab should be defined");
 assert.ok(collabLib.Y, "collabLib.Y should be defined");
 assert.strictEqual(typeof collabLib.Y.Doc, "function", "Y.Doc should be a constructor");
-assert.strictEqual(typeof collabLib.joinRoomTorrent, "function", "joinRoomTorrent should be a function");
-assert.strictEqual(typeof collabLib.joinRoomNostr, "function", "joinRoomNostr should be a function");
-console.log("✓ Bundle exports verified (Yjs, joinRoomTorrent, joinRoomNostr)");
+assert.strictEqual(typeof collabLib.joinParkTorrent, "function", "joinParkTorrent should be a function");
+assert.strictEqual(typeof collabLib.joinParkNostr, "function", "joinParkNostr should be a function");
+console.log("✓ Bundle exports verified (Yjs, joinParkTorrent, joinParkNostr)");
 
 // 2. Load collab module
 require("../js/collab.js");
@@ -217,23 +217,23 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 
 // 10. Multi-Peer Partial Mesh Gossip, Multi-Hop Sync, and Reload ClientId Deduplication
 (async () => {
-	const origJoin = collabLib.joinRoomTorrent;
-	const rooms = new Map(); // peerId -> mock room controller
+	const origJoin = collabLib.joinParkTorrent;
+	const parks = new Map(); // peerId -> mock park controller
 
-	function createMockRoom(selfId) {
+	function createMockPark(selfId) {
 		const actions = new Map(); // actionName -> handlers
 		let joinCbs = [];
 		let leaveCbs = [];
 		const directNeighbors = new Set();
 
-		const room = {
+		const park = {
 			makeAction(name) {
 				if (!actions.has(name)) actions.set(name, []);
 				return {
 					send(data, opts = {}) {
 						const targets = opts.target ? [opts.target] : Array.from(directNeighbors);
 						for (const tid of targets) {
-							const targetCtrl = rooms.get(tid);
+							const targetCtrl = parks.get(tid);
 							if (targetCtrl && targetCtrl.directNeighbors.has(selfId)) {
 								targetCtrl.deliver(name, JSON.parse(JSON.stringify(data)), selfId);
 							}
@@ -258,7 +258,7 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 
 		const ctrl = {
 			selfId,
-			room,
+			park,
 			directNeighbors,
 			deliver(actionName, data, fromPeerId) {
 				const cbs = actions.get(actionName) || [];
@@ -273,12 +273,12 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 				leaveCbs.forEach(cb => cb(otherId));
 			}
 		};
-		rooms.set(selfId, ctrl);
+		parks.set(selfId, ctrl);
 		return ctrl;
 	}
 
 	let nextSelfId = "";
-	const mockJoinFn = () => createMockRoom(nextSelfId).room;
+	const mockJoinFn = () => createMockPark(nextSelfId).park;
 	const Provider = global.KeepLocalCollab.Provider;
 
 	// Build 3-peer star topology: Host (p1) <-> Peer2 (p2), Host (p1) <-> Peer3 (p3).
@@ -289,27 +289,27 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	doc1.getText("content").insert(0, "Hello");
 
 	nextSelfId = "p1";
-	const p1 = new Provider("room-mesh", doc1, {
+	const p1 = new Provider("park-mesh", doc1, {
 		joinFn: mockJoinFn,
 		userMeta: { name: "Host Alice", color: "#10B981", isHost: true, clientId: "c_alice" }
 	});
 	nextSelfId = "p2";
-	const p2 = new Provider("room-mesh", doc2, {
+	const p2 = new Provider("park-mesh", doc2, {
 		joinFn: mockJoinFn,
 		userMeta: { name: "Bob", color: "#3B82F6", isHost: false, clientId: "c_bob" }
 	});
 	nextSelfId = "p3";
-	const p3 = new Provider("room-mesh", doc3, {
+	const p3 = new Provider("park-mesh", doc3, {
 		joinFn: mockJoinFn,
 		userMeta: { name: "Carol", color: "#8B5CF6", isHost: false, clientId: "c_carol" }
 	});
 
 	// Connect Host <-> Bob
-	rooms.get("p1").triggerJoin("p2");
-	rooms.get("p2").triggerJoin("p1");
+	parks.get("p1").triggerJoin("p2");
+	parks.get("p2").triggerJoin("p1");
 	// Connect Host <-> Carol (NO direct p2 <-> p3 link!)
-	rooms.get("p1").triggerJoin("p3");
-	rooms.get("p3").triggerJoin("p1");
+	parks.get("p1").triggerJoin("p3");
+	parks.get("p3").triggerJoin("p1");
 	// Trigger one Host awareness pass after all peers connected (like retry/heartbeat)
 	p1.broadcastAwareness();
 
@@ -328,12 +328,12 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	// Simulate Carol reloading cleanly (new peerId "p3_reload", same clientId "c_carol")
 	nextSelfId = "p3_reload";
 	const doc3b = new Y.Doc();
-	const p3b = new Provider("room-mesh", doc3b, {
+	const p3b = new Provider("park-mesh", doc3b, {
 		joinFn: mockJoinFn,
 		userMeta: { name: "Carol", color: "#8B5CF6", isHost: false, clientId: "c_carol" }
 	});
-	rooms.get("p1").triggerJoin("p3_reload");
-	rooms.get("p3_reload").triggerJoin("p1");
+	parks.get("p1").triggerJoin("p3_reload");
+	parks.get("p3_reload").triggerJoin("p1");
 	p1.broadcastAwareness();
 
 	const hostCarols = p1.getPeersList().filter(x => x.clientId === "c_carol");
@@ -342,28 +342,28 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	assert.ok(p3b.getPeersList().some(x => x.name === "Bob"), "Reloaded peer must immediately see indirect peer Bob via Host without typing");
 
 	p1.destroy(); p2.destroy(); p3.destroy(); p3b.destroy();
-	collabLib.joinRoomTorrent = origJoin;
+	collabLib.joinParkTorrent = origJoin;
 	console.log("✓ Multi-peer NAT gossip, multi-hop Yjs sync, and reload clientId dedup passed");
 
 	// 11. Test Multi-Chunk Binary Image Transfer, Multi-Hop Relay & On-Demand Asset Request
 	const receivedByHost = [];
 	const receivedByCarol = [];
 	const receivedByDave = [];
-	const rooms2 = new Map();
+	const parks2 = new Map();
 	let nextId2 = "";
 
-	function createMockRoom2(selfId) {
+	function createMockPark2(selfId) {
 		const actions = new Map();
 		let joinCbs = [];
 		const directNeighbors = new Set();
-		const room = {
+		const park = {
 			makeAction(name) {
 				if (!actions.has(name)) actions.set(name, []);
 				return {
 					send(data, opts = {}) {
 						const targets = opts.target ? [opts.target] : Array.from(directNeighbors);
 						for (const tid of targets) {
-							const targetCtrl = rooms2.get(tid);
+							const targetCtrl = parks2.get(tid);
 							if (targetCtrl && targetCtrl.directNeighbors.has(selfId)) {
 								targetCtrl.deliver(name, JSON.parse(JSON.stringify(data)), selfId);
 							}
@@ -374,7 +374,7 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 				};
 			},
 			onPeerJoin(cb) { joinCbs.push(cb); },
-			onPeerLeave() {},
+			onPeerLeave() { },
 			getSelf() { return Promise.resolve({ peerId: selfId }); },
 			getPeers() {
 				const out = {};
@@ -386,7 +386,7 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 		const ctrl = {
 			selfId,
 			directNeighbors,
-			room,
+			park,
 			deliver(actionName, data, fromPeerId) {
 				(actions.get(actionName) || []).forEach(cb => cb(data, { peerId: fromPeerId }));
 			},
@@ -395,11 +395,11 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 				joinCbs.forEach(cb => cb(otherId));
 			}
 		};
-		rooms2.set(selfId, ctrl);
+		parks2.set(selfId, ctrl);
 		return ctrl;
 	}
 
-	const mockJoin2 = () => createMockRoom2(nextId2).room;
+	const mockJoin2 = () => createMockPark2(nextId2).park;
 	const docA = new Y.Doc();
 	const docB = new Y.Doc();
 	const docC = new Y.Doc();
@@ -411,7 +411,7 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	const hostAssetStore = new Map();
 
 	nextId2 = "a_host";
-	const pHost = new Provider("room-assets", docA, {
+	const pHost = new Provider("park-assets", docA, {
 		joinFn: mockJoin2,
 		userMeta: { name: "Host", color: "#10B981", isHost: true, clientId: "c_host" },
 		onAssetReceived: (asset) => {
@@ -424,21 +424,21 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 		}
 	});
 	nextId2 = "b_bob";
-	const pBob = new Provider("room-assets", docB, {
+	const pBob = new Provider("park-assets", docB, {
 		joinFn: mockJoin2,
 		userMeta: { name: "Bob", color: "#3B82F6", isHost: false, clientId: "c_bob" }
 	});
 	nextId2 = "c_carol";
-	const pCarol = new Provider("room-assets", docC, {
+	const pCarol = new Provider("park-assets", docC, {
 		joinFn: mockJoin2,
 		userMeta: { name: "Carol", color: "#8B5CF6", isHost: false, clientId: "c_carol" },
 		onAssetReceived: (asset) => receivedByCarol.push(asset)
 	});
 
-	rooms2.get("a_host").triggerJoin("b_bob");
-	rooms2.get("b_bob").triggerJoin("a_host");
-	rooms2.get("a_host").triggerJoin("c_carol");
-	rooms2.get("c_carol").triggerJoin("a_host");
+	parks2.get("a_host").triggerJoin("b_bob");
+	parks2.get("b_bob").triggerJoin("a_host");
+	parks2.get("a_host").triggerJoin("c_carol");
+	parks2.get("c_carol").triggerJoin("a_host");
 
 	await pBob.sendAsset({
 		key: "att:photo.webp",
@@ -456,13 +456,13 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 
 	// Late joiner Dave connects only to Host and requests the image on-demand
 	nextId2 = "d_dave";
-	const pDave = new Provider("room-assets", docD, {
+	const pDave = new Provider("park-assets", docD, {
 		joinFn: mockJoin2,
 		userMeta: { name: "Dave", color: "#F59E0B", isHost: false, clientId: "c_dave" },
 		onAssetReceived: (asset) => receivedByDave.push(asset)
 	});
-	rooms2.get("a_host").triggerJoin("d_dave");
-	rooms2.get("d_dave").triggerJoin("a_host");
+	parks2.get("a_host").triggerJoin("d_dave");
+	parks2.get("d_dave").triggerJoin("a_host");
 	pDave.requestAsset("att:photo.webp", "h64k");
 	await new Promise(r => setTimeout(r, 20));
 
@@ -487,9 +487,11 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	};
 	const remoteMetaTree = [
 		{ id: "fld_1", name: "Docs", type: "folder", isOpen: true, children: [] },
-		{ id: "fld_att", name: "attachments", type: "folder", isOpen: true, children: [
-			{ id: "f_att_1", name: "shot.png", type: "file", isBinary: true, mimeType: "image/png" }
-		] }
+		{
+			id: "fld_att", name: "attachments", type: "folder", isOpen: true, children: [
+				{ id: "f_att_1", name: "shot.png", type: "file", isBinary: true, mimeType: "image/png" }
+			]
+		}
 	];
 	const hydratedTree = mgr._hydrateTreeFromYDoc(remoteMetaTree);
 	assert.strictEqual(hydratedTree[0].isOpen, false, "Remote tree sync must preserve local folder collapse state");
@@ -505,14 +507,14 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	const peerDoc = new Y.Doc();
 	const origUserMeta = { ...mgr.userMeta };
 	const origYdoc = mgr.ydoc;
-	const origRoom = mgr.activeRoomId;
+	const origPark = mgr.activeParkId;
 	const origScope = mgr.activeScope;
 	const origHost = mgr.isHost;
 	const origStrategy = mgr.activeStrategy;
 
 	const startedAt = Date.now() - 60000;
 	mgr.ydoc = hostDoc;
-	mgr.activeRoomId = "room-meta-info";
+	mgr.activeParkId = "park-meta-info";
 	mgr.activeScope = "workspace";
 	mgr.isHost = true;
 	mgr.activeStrategy = "nostr";
@@ -542,12 +544,25 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	assert.ok(snap.members.some(m => m.name === "Alice" && !m.isHost), "Guest member entry must exist");
 
 	mgr.ydoc = origYdoc;
-	mgr.activeRoomId = origRoom;
+	mgr.activeParkId = origPark;
 	mgr.activeScope = origScope;
 	mgr.isHost = origHost;
 	mgr.activeStrategy = origStrategy;
 	mgr.userMeta = origUserMeta;
 	console.log("✓ Session metadata & persistent member roster CRDT sync tests passed");
+
+	// 14. Test _buildShareLink never exposes plaintext password in invite URLs
+	global.window = global.window || { location: { origin: "http://localhost:8000", pathname: "/" } };
+	if (!global.window.location) global.window.location = { origin: "http://localhost:8000", pathname: "/" };
+	const pwLink = mgr._buildShareLink("park-sec99", "MySecretPass123!", "workspace", "Team Notes");
+	assert.ok(!pwLink.includes("MySecretPass123"), "Invite link MUST NOT contain plaintext password");
+	assert.ok(!pwLink.includes("key="), "Invite link MUST NOT contain key= password query param");
+	assert.ok(pwLink.includes("locked=1"), "Password-protected invite link must indicate locked=1");
+	assert.ok(pwLink.includes("park-sec99"), "Invite link must include park ID");
+	const openLink = mgr._buildShareLink("park-open1", "", "note", "Public.md");
+	assert.ok(!openLink.includes("locked="), "Open invite link should not include locked=1");
+	assert.ok(!openLink.includes("key="), "Open invite link should not include key=");
+	console.log("✓ Share link password sanitization tests passed");
 	console.log("\nAll KeepLocal Collaboration tests passed successfully!");
 })().catch((err) => {
 	console.error(err);

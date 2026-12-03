@@ -52,8 +52,8 @@ flowchart TD
     B -->|"Option 1"| C["Share Active Note<br/>(Single Document)"]
     B -->|"Option 2"| D["Share Entire Workspace<br/>(All Notes & Folders)"]
 
-    C --> E["Room Code & Invite Link<br/>#/collab/note/room-xyz"]
-    D --> F["Room Code & Invite Link<br/>#/collab/workspace/room-xyz"]
+    C --> E["Park Code & Invite Link<br/>#/collab/note/park-xyz"]
+    D --> F["Park Code & Invite Link<br/>#/collab/workspace/park-xyz"]
 
     E --> G["Receiver"]
     F --> G
@@ -68,11 +68,11 @@ flowchart TD
 
 ### A. Sharing Scopes (Diagram 1)
 - **Share Active Note (`scope: "note"`)**:
-  - Encodes `#/collab/note/<roomId>`.
+  - Encodes `#/collab/note/<parkId>`.
   - Collaborators collaborate directly on the single open note.
-  - Receiver creates or opens `Collab_<roomId>.md` without altering local files.
+  - Receiver creates or opens `Collab_<parkId>.md` without altering local files.
 - **Share Entire Workspace (`scope: "workspace"`)**:
-  - Encodes `#/collab/workspace/<roomId>?name=<wsName>`.
+  - Encodes `#/collab/workspace/<parkId>?name=<wsName>`.
   - Syncs the entire workspace file tree via a dedicated `Y.Map("files")`.
   - Receiver gets a dedicated workspace created automatically: **"Shared: [Workspace Name]"**.
 

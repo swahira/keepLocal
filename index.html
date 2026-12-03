@@ -16,34 +16,34 @@
     <link rel="stylesheet" href="css/styles.css" />
     <script src="https://unpkg.com/lucide@1.48.0/dist/umd/lucide.min.js"></script>
     <script>
-    (function () {
-        if (!window.lucide || typeof window.lucide.createIcons !== "function") return;
-        const origCreateIcons = window.lucide.createIcons.bind(window.lucide);
-        window.lucide.createIcons = function (opts) {
-            const slots = [];
-            if (typeof document !== "undefined") {
-                const root = (opts && opts.root) || document;
-                root.querySelectorAll("[data-lucide][size]").forEach((el) => {
-                    const parent = el.parentNode;
-                    const sz = el.getAttribute("size");
-                    if (!parent || !sz) return;
-                    const idx = Array.prototype.indexOf.call(parent.children, el);
-                    if (idx >= 0) slots.push({ parent, idx, sz });
-                });
-            }
-            const res = origCreateIcons(opts);
-            for (const slot of slots) {
-                const svg = slot.parent.children && slot.parent.children[slot.idx];
-                if (svg && svg.tagName && svg.tagName.toLowerCase() === "svg") {
-                    svg.setAttribute("width", slot.sz);
-                    svg.setAttribute("height", slot.sz);
-                    svg.style.width = slot.sz + "px";
-                    svg.style.height = slot.sz + "px";
+        (function () {
+            if (!window.lucide || typeof window.lucide.createIcons !== "function") return;
+            const origCreateIcons = window.lucide.createIcons.bind(window.lucide);
+            window.lucide.createIcons = function (opts) {
+                const slots = [];
+                if (typeof document !== "undefined") {
+                    const root = (opts && opts.root) || document;
+                    root.querySelectorAll("[data-lucide][size]").forEach((el) => {
+                        const parent = el.parentNode;
+                        const sz = el.getAttribute("size");
+                        if (!parent || !sz) return;
+                        const idx = Array.prototype.indexOf.call(parent.children, el);
+                        if (idx >= 0) slots.push({ parent, idx, sz });
+                    });
                 }
-            }
-            return res;
-        };
-    })();
+                const res = origCreateIcons(opts);
+                for (const slot of slots) {
+                    const svg = slot.parent.children && slot.parent.children[slot.idx];
+                    if (svg && svg.tagName && svg.tagName.toLowerCase() === "svg") {
+                        svg.setAttribute("width", slot.sz);
+                        svg.setAttribute("height", slot.sz);
+                        svg.style.width = slot.sz + "px";
+                        svg.style.height = slot.sz + "px";
+                    }
+                }
+                return res;
+            };
+        })();
     </script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@editorjs/editorjs@2.31.7"></script>
@@ -203,23 +203,26 @@
                 </div>
             </div>
 
-            <div id="workspacesList" class="workspaces-list">
-                <!-- Populated by JS -->
-            </div>
-
-            <div id="workspacesEmpty" class="workspaces-empty hidden">
-                <i data-lucide="inbox" size="36"></i>
-                <p>No workspaces yet</p>
-                <small>Click "New Workspace" to get started</small>
-            </div>
-
-            <div id="sharedWorkspacesSection" class="shared-workspaces-section hidden">
-                <div class="shared-workspaces-header">
-                    <h3>Shared with Me</h3>
-                    <span id="sharedWsCountBadge" class="ws-count-badge">0</span>
+            <div class="welcome-right-body">
+                <div id="workspacesList" class="workspaces-list">
+                    <!-- Populated by JS -->
                 </div>
-                <div id="sharedWorkspacesList" class="workspaces-list">
-                    <!-- Populated by JS for joined collab workspaces -->
+
+                <div id="workspacesEmpty" class="workspaces-empty hidden">
+                    <i data-lucide="inbox" size="36"></i>
+                    <p>No workspaces yet</p>
+                    <small>Click "New Workspace" to get started</small>
+                </div>
+
+                <div id="sharedWorkspacesSection" class="shared-workspaces-section hidden">
+                    <div class="shared-workspaces-header">
+                        <span class="shared-section-icon"><i data-lucide="users" size="14"></i></span>
+                        <h3>Shared with Me</h3>
+                        <span id="sharedWsCountBadge" class="ws-count-badge">0</span>
+                    </div>
+                    <div id="sharedWorkspacesList" class="workspaces-list">
+                        <!-- Populated by JS for joined collab workspaces -->
+                    </div>
                 </div>
             </div>
         </div>
@@ -649,7 +652,7 @@
                     <i data-lucide="radio" size="14"></i> Share (Host)
                 </button>
                 <button id="collabTabJoin" class="collab-tab-btn" onclick="switchCollabTab('join')">
-                    <i data-lucide="link" size="14"></i> Join Room
+                    <i data-lucide="link" size="14"></i> Join Park
                 </button>
             </div>
 
@@ -719,18 +722,18 @@
                     <details id="collabHostAdvanced" class="collab-advanced-details">
                         <summary class="collab-advanced-summary">
                             <span class="collab-advanced-summary-left">
-                                <span>Room &amp; Security Options</span>
+                                <span>Park &amp; Security Options</span>
                             </span>
 
                             <i data-lucide="chevron-right" size="14" class="collab-advanced-chevron"></i>
                         </summary>
                         <div class="collab-advanced-content">
                             <div class="collab-form-group">
-                                <label class="collab-label" for="collabHostRoomId">Room Code</label>
+                                <label class="collab-label" for="collabHostParkId">Park Code</label>
                                 <div class="collab-input-action-row">
-                                    <input id="collabHostRoomId" class="modal-input" spellcheck="false"
-                                        placeholder="Room ID..." />
-                                    <button type="button" class="modal-btn secondary" onclick="generateNewRoomCode()"
+                                    <input id="collabHostParkId" class="modal-input" spellcheck="false"
+                                        placeholder="Park ID..." />
+                                    <button type="button" class="modal-btn secondary" onclick="generateNewParkCode()"
                                         title="Generate new code">
                                         <i data-lucide="refresh-cw" size="13"></i>
                                     </button>
@@ -744,10 +747,10 @@
                                 </select>
                             </div>
                             <div class="collab-form-group">
-                                <label class="collab-label" for="collabHostPassword">Room Password (Optional
+                                <label class="collab-label" for="collabHostPassword">Park Password (Optional
                                     E2EE)</label>
-                                <input id="collabHostPassword" type="password" class="modal-input"
-                                    placeholder="Leave empty for open room" />
+                                <input id="collabHostPassword" type="password" class="modal-input" autocomplete="new-password"
+                                    placeholder="Leave empty for open park" />
                             </div>
                         </div>
                     </details>
@@ -763,14 +766,22 @@
                 <!-- Join Section -->
                 <div id="collabJoinSection" class="collab-modal-section hidden">
                     <div class="collab-form-group">
-                        <label class="collab-label" for="collabJoinRoomId">Room Code or Invite Link</label>
-                        <input id="collabJoinRoomId" class="modal-input" spellcheck="false"
-                            placeholder="Enter Room ID or paste link..." />
+                        <label class="collab-label" for="collabJoinParkId">Park Code or Invite Link</label>
+                        <input id="collabJoinParkId" class="modal-input" spellcheck="false"
+                            placeholder="Enter Park ID or paste link..." />
+                    </div>
+                    <div class="collab-form-group">
+                        <div class="collab-identity-header">
+                            <label class="collab-label" for="collabJoinPassword">Park Password</label>
+                            <span id="collabJoinPasswordHint" class="collab-identity-hint">Optional (if protected)</span>
+                        </div>
+                        <input id="collabJoinPassword" type="password" class="modal-input" autocomplete="off"
+                            placeholder="Enter password if protected..." />
                     </div>
                     <details id="collabJoinAdvanced" class="collab-advanced-details">
                         <summary class="collab-advanced-summary">
                             <span class="collab-advanced-summary-left">
-                                <span>Network &amp; Password Options</span>
+                                <span>Network Options</span>
                             </span>
                             <i data-lucide="chevron-right" size="14" class="collab-advanced-chevron"></i>
                         </summary>
@@ -782,19 +793,13 @@
                                     <option value="nostr">Nostr Relays</option>
                                 </select>
                             </div>
-                            <div class="collab-form-group">
-                                <label class="collab-label" for="collabJoinPassword">Room Password (if
-                                    protected)</label>
-                                <input id="collabJoinPassword" type="password" class="modal-input"
-                                    placeholder="Optional password" />
-                            </div>
                         </div>
                     </details>
                     <div class="collab-modal-actions">
                         <button type="button" class="modal-btn secondary"
                             onclick="window.KeepLocalCollabManager.closeModal()">Cancel</button>
                         <button type="button" class="modal-btn primary" onclick="joinCollabFromModal()">Join
-                            Room</button>
+                            Park</button>
                     </div>
                 </div>
 
@@ -802,7 +807,7 @@
                 <div id="collabActiveSection" class="collab-modal-section hidden">
                     <div class="collab-active-indicator">
                         <span class="collab-active-pulse"></span>
-                        <span>Live Session Active: <b id="collabActiveRoomText"></b></span>
+                        <span>Live Session Active: <b id="collabActiveParkText"></b></span>
                     </div>
                     <div class="collab-invite-box">
                         <label class="collab-label" for="collabShareLinkInput">Shareable Invite Link</label>
@@ -842,8 +847,8 @@
                         <p id="wsInfoModalSubtitle" class="help-modal-subtitle">Details &amp; collaboration summary</p>
                     </div>
                 </div>
-                <button type="button" class="help-close-btn" onclick="hideWorkspaceInfoModal()"
-                    title="Close (Esc)" aria-label="Close Workspace Info">
+                <button type="button" class="help-close-btn" onclick="hideWorkspaceInfoModal()" title="Close (Esc)"
+                    aria-label="Close Workspace Info">
                     <i data-lucide="x" size="16"></i>
                 </button>
             </div>
