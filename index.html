@@ -15,6 +15,36 @@
         rel="stylesheet">
     <link rel="stylesheet" href="css/styles.css" />
     <script src="https://unpkg.com/lucide@1.48.0/dist/umd/lucide.min.js"></script>
+    <script>
+    (function () {
+        if (!window.lucide || typeof window.lucide.createIcons !== "function") return;
+        const origCreateIcons = window.lucide.createIcons.bind(window.lucide);
+        window.lucide.createIcons = function (opts) {
+            const slots = [];
+            if (typeof document !== "undefined") {
+                const root = (opts && opts.root) || document;
+                root.querySelectorAll("[data-lucide][size]").forEach((el) => {
+                    const parent = el.parentNode;
+                    const sz = el.getAttribute("size");
+                    if (!parent || !sz) return;
+                    const idx = Array.prototype.indexOf.call(parent.children, el);
+                    if (idx >= 0) slots.push({ parent, idx, sz });
+                });
+            }
+            const res = origCreateIcons(opts);
+            for (const slot of slots) {
+                const svg = slot.parent.children && slot.parent.children[slot.idx];
+                if (svg && svg.tagName && svg.tagName.toLowerCase() === "svg") {
+                    svg.setAttribute("width", slot.sz);
+                    svg.setAttribute("height", slot.sz);
+                    svg.style.width = slot.sz + "px";
+                    svg.style.height = slot.sz + "px";
+                }
+            }
+            return res;
+        };
+    })();
+    </script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@editorjs/editorjs@2.31.7"></script>
     <script src="https://cdn.jsdelivr.net/npm/@editorjs/header@2.8.9"></script>
@@ -798,8 +828,41 @@
         </div>
     </div>
 
+    <!-- Workspace Info Modal -->
+    <div id="wsInfoModalOverlay" class="modal-overlay" onclick="if (event.target === this) hideWorkspaceInfoModal()">
+        <div class="modal-container ws-info-modal-container" role="dialog" aria-modal="true"
+            aria-labelledby="wsInfoModalTitle">
+            <div class="help-modal-header">
+                <div class="help-brand-wrap">
+                    <div class="collab-logo-icon" id="wsInfoModalIcon">
+                        <i data-lucide="info" size="18"></i>
+                    </div>
+                    <div>
+                        <h2 id="wsInfoModalTitle" class="help-modal-title">Workspace Info</h2>
+                        <p id="wsInfoModalSubtitle" class="help-modal-subtitle">Details &amp; collaboration summary</p>
+                    </div>
+                </div>
+                <button type="button" class="help-close-btn" onclick="hideWorkspaceInfoModal()"
+                    title="Close (Esc)" aria-label="Close Workspace Info">
+                    <i data-lucide="x" size="16"></i>
+                </button>
+            </div>
+            <div id="wsInfoModalBody" class="ws-info-modal-body"></div>
+            <div class="ws-info-modal-footer">
+                <button type="button" id="wsInfoOpenBtn" class="modal-btn secondary hidden">Open Workspace</button>
+                <button type="button" class="modal-btn primary" onclick="hideWorkspaceInfoModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Context Menu -->
     <div id="contextMenu" class="context-menu hidden">
+        <div class="context-menu-item" id="ctxNewFile">
+            <i data-lucide="file-plus" size="13"></i> New File
+        </div>
+        <div class="context-menu-item" id="ctxNewFolder">
+            <i data-lucide="folder-plus" size="13"></i> New Folder
+        </div>
         <div class="context-menu-item" id="ctxRename">
             <i data-lucide="pencil" size="13"></i> Rename
         </div>

@@ -499,6 +499,55 @@ console.log("✓ Cross-mode Block <-> Plain cursor translation verified");
 	mgr._localAssetBytes.clear();
 	global.KeepLocalAPI = origApi;
 	console.log("✓ _hydrateTreeFromYDoc folder collapse preservation & binary Blob hydration tests passed");
+
+	// 13. Test collab session info & persistent Y.Map("members") roster synchronization
+	const hostDoc = new Y.Doc();
+	const peerDoc = new Y.Doc();
+	const origUserMeta = { ...mgr.userMeta };
+	const origYdoc = mgr.ydoc;
+	const origRoom = mgr.activeRoomId;
+	const origScope = mgr.activeScope;
+	const origHost = mgr.isHost;
+	const origStrategy = mgr.activeStrategy;
+
+	const startedAt = Date.now() - 60000;
+	mgr.ydoc = hostDoc;
+	mgr.activeRoomId = "room-meta-info";
+	mgr.activeScope = "workspace";
+	mgr.isHost = true;
+	mgr.activeStrategy = "nostr";
+	mgr._localJoinedAt = startedAt;
+	mgr.userMeta = { clientId: "cli_host_1", name: "bugsfounder", color: "#10B981" };
+	hostDoc.transact(() => {
+		hostDoc.getMap("meta").set("scope", "workspace");
+		hostDoc.getMap("meta").set("hostName", "bugsfounder");
+		hostDoc.getMap("meta").set("startedAt", startedAt);
+		hostDoc.getMap("meta").set("strategy", "nostr");
+	}, "local");
+	mgr._recordSelfMember();
+
+	Y.applyUpdate(peerDoc, Y.encodeStateAsUpdate(hostDoc));
+	mgr.ydoc = peerDoc;
+	mgr.isHost = false;
+	mgr._localJoinedAt = Date.now();
+	mgr.userMeta = { clientId: "cli_guest_2", name: "Alice", color: "#3B82F6" };
+	mgr._recordSelfMember();
+
+	const snap = mgr.getSessionInfoSnapshot([]);
+	assert.strictEqual(snap.hostName, "bugsfounder", "Session snapshot must carry hostName");
+	assert.strictEqual(snap.strategy, "nostr", "Session snapshot must carry strategy");
+	assert.strictEqual(snap.startedAt, startedAt, "Session snapshot must carry startedAt");
+	assert.strictEqual(snap.members.length, 2, "CRDT members map must retain both Host and Guest");
+	assert.ok(snap.members.some(m => m.name === "bugsfounder" && m.isHost), "Host member entry must exist");
+	assert.ok(snap.members.some(m => m.name === "Alice" && !m.isHost), "Guest member entry must exist");
+
+	mgr.ydoc = origYdoc;
+	mgr.activeRoomId = origRoom;
+	mgr.activeScope = origScope;
+	mgr.isHost = origHost;
+	mgr.activeStrategy = origStrategy;
+	mgr.userMeta = origUserMeta;
+	console.log("✓ Session metadata & persistent member roster CRDT sync tests passed");
 	console.log("\nAll KeepLocal Collaboration tests passed successfully!");
 })().catch((err) => {
 	console.error(err);

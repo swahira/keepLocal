@@ -3,7 +3,7 @@
    Offline caching for local-first note taking (ARCH-01)
    ============================================================ */
 
-const CACHE_NAME = 'keeplocal-v30';
+const CACHE_NAME = 'keeplocal-v33';
 
 const STATIC_ASSETS = [
 	'./',

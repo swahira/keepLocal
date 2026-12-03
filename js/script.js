@@ -13,6 +13,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 	let activeWsId = null;  // currently open workspace id
 	let files = [];    // files for active workspace
 	let selectedId = null;
+	let selectedTreeId = null;
+	let explorerRootSelected = false;
 	let theme = "dark";
 	let fontSize = 14;
 	let searchQuery = "";
@@ -32,6 +34,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 	let editorSaveTimer = null;
 	let draggedId = null;
 	let inlineRenameId = null;
+	let inlineRenameTimer = null;
 	let pendingDeletions = []; // [{ pathParts: string[], name: string }]
 
 	// ============================================================
@@ -571,8 +574,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 		const relTime = timeAgo(ws.lastOpenedAt || ws.createdAt);
 		let folderBadge = "";
 		if (ws.isCollab) {
-			const sharedLabel = ws.sharedBy ? `Shared by ${escHtml(ws.sharedBy)}` : "Shared with Me";
-			folderBadge = `<span class="ws-card-badge collab-badge-tag"><i data-lucide="users" size="11"></i>${sharedLabel}</span>`;
+			folderBadge = `<span class="ws-card-badge collab-badge-tag"><i data-lucide="users" size="12"></i>Shared</span>`;
 		} else if (ws.folderName) {
 			folderBadge = `<span class="ws-card-badge folder-badge"><i data-lucide="folder" size="11"></i>${escHtml(ws.folderName)}</span>`;
 		} else {
@@ -587,6 +589,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 						<i data-lucide="more-horizontal" size="15"></i>
 					</button>
 					<div class="overflow-menu hidden" id="wsCardMenu_${ws.id}" onclick="event.stopPropagation()">
+						<button type="button" class="overflow-menu-item" onclick="closeAllOverflowMenus(); showWorkspaceInfo('${ws.id}')">
+							<i data-lucide="info" size="13"></i>
+							<span>Info</span>
+						</button>
 						<button type="button" class="overflow-menu-item" onclick="closeAllOverflowMenus(); shareWorkspaceFromCard('${ws.id}')">
 							<i data-lucide="share-2" size="13"></i>
 							<span>Share / Collaborate</span>
@@ -672,6 +678,440 @@ document.addEventListener("DOMContentLoaded", async () => {
 		if (s < 604800) return `${Math.floor(s / 86400)}d ago`;
 		return new Date(ts).toLocaleDateString();
 	}
+
+	function formatDateTime(ts) {
+		if (!ts || !Number.isFinite(Number(ts))) return "—";
+		try {
+			return new Date(Number(ts)).toLocaleString(undefined, {
+				month: "short",
+				day: "numeric",
+				year: "numeric",
+				hour: "numeric",
+				minute: "2-digit"
+			});
+		} catch {
+			return new Date(Number(ts)).toLocaleString();
+		}
+	}
+
+	function formatTimeOnly(ts) {
+		if (!ts || !Number.isFinite(Number(ts))) return "";
+		try {
+			return new Date(Number(ts)).toLocaleTimeString(undefined, {
+				hour: "numeric",
+				minute: "2-digit"
+			});
+		} catch {
+			return "";
+		}
+	}
+
+	function getCollabStrategyLabel(strategy) {
+		const map = {
+			torrent: "WebTorrent P2P",
+			nostr: "Nostr Relays",
+			mqtt: "MQTT P2P",
+			firebase: "Firebase P2P"
+		};
+		return map[strategy] || (strategy ? String(strategy).toUpperCase() : "P2P");
+	}
+
+	function mergeCollabMembersList(existing = [], incoming = []) {
+		const byClientId = new Map();
+		const byIdentity = new Map();
+
+		const upsert = (raw) => {
+			if (!raw || typeof raw !== "object") return;
+			const clientId = raw.clientId ? String(raw.clientId) : "";
+			const rawName = String(raw.name || "").trim();
+			if (!clientId && (!rawName || rawName === "Connecting…")) return;
+			if (!raw.online && rawName === "Connecting…") return;
+			const name = rawName || "Collaborator";
+			const color = String(raw.color || "").trim() || "#10B981";
+			const isHost = !!raw.isHost;
+			const joinedAt = Number(raw.joinedAt) || Date.now();
+			const lastSeenAt = Number(raw.lastSeenAt) || joinedAt;
+			const activeFileName = raw.activeFileName ? String(raw.activeFileName) : "";
+			const identityKey = `${isHost ? "1" : "0"}::${name.toLowerCase()}::${color.toLowerCase()}`;
+
+			let entry = clientId ? byClientId.get(clientId) : null;
+			const existingSameIdentity = byIdentity.get(identityKey) || null;
+			if (!entry && existingSameIdentity && !existingSameIdentity.online) {
+				entry = existingSameIdentity;
+			}
+
+			if (entry) {
+				if (clientId && (!entry.clientId || raw.online)) {
+					if (entry.clientId && entry.clientId !== clientId && byClientId.get(entry.clientId) === entry) {
+						byClientId.delete(entry.clientId);
+					}
+					entry.clientId = clientId;
+					byClientId.set(clientId, entry);
+				}
+				entry.name = name || entry.name;
+				entry.color = color || entry.color;
+				entry.isHost = entry.isHost || isHost;
+				entry.joinedAt = Math.min(entry.joinedAt || joinedAt, joinedAt);
+				entry.lastSeenAt = Math.max(entry.lastSeenAt || lastSeenAt, lastSeenAt);
+				if (activeFileName) entry.activeFileName = activeFileName;
+				if (raw.online) entry.online = true;
+				if (raw.isSelf) entry.isSelf = true;
+			} else {
+				entry = {
+					clientId,
+					name,
+					color,
+					isHost,
+					joinedAt,
+					lastSeenAt,
+					activeFileName,
+					online: !!raw.online,
+					isSelf: !!raw.isSelf
+				};
+				if (clientId) byClientId.set(clientId, entry);
+				if (!existingSameIdentity) byIdentity.set(identityKey, entry);
+			}
+		};
+
+		(Array.isArray(existing) ? existing : []).forEach(m => upsert({ ...m, online: false }));
+		(Array.isArray(incoming) ? incoming : []).forEach(m => upsert(m));
+
+		return Array.from(new Set([...byClientId.values(), ...byIdentity.values()])).sort((a, b) => {
+			if (!!b.isHost !== !!a.isHost) return b.isHost ? 1 : -1;
+			if (!!b.online !== !!a.online) return b.online ? 1 : -1;
+			return (a.joinedAt || 0) - (b.joinedAt || 0);
+		});
+	}
+
+	let activeInfoModalWsId = null;
+
+	function getWorkspaceCollabSnapshot(ws) {
+		const mgr = window.KeepLocalCollabManager;
+		const displayRoomId = ws.collabDisplayRoomId || (ws.collabRoomId ? String(ws.collabRoomId).replace(/^note_/, "") : "");
+		const mgrActive = !!(mgr && typeof mgr.isActive === "function" && mgr.isActive());
+		const mgrRoomId = mgrActive && typeof mgr.getActiveRoomId === "function" ? mgr.getActiveRoomId() : "";
+		const isLiveSession = !!(mgrActive && (
+			(displayRoomId && mgrRoomId === displayRoomId) ||
+			(ws.id === activeWsId && (ws.isCollab || (mgr.isHost && displayRoomId === mgrRoomId)))
+		));
+
+		let livePeers = [];
+		let ydocMembers = [];
+		let liveHostName = "";
+		let liveStartedAt = null;
+		let liveScope = "";
+		let liveStrategy = "";
+
+		if (isLiveSession && mgr) {
+			if (typeof mgr.getSessionInfoSnapshot === "function") {
+				const snap = mgr.getSessionInfoSnapshot() || {};
+				livePeers = Array.isArray(snap.livePeers) ? snap.livePeers : [];
+				ydocMembers = Array.isArray(snap.members) ? snap.members : [];
+				liveHostName = snap.hostName || "";
+				liveStartedAt = snap.startedAt || null;
+				liveScope = snap.scope || "";
+				liveStrategy = snap.strategy || "";
+			} else if (typeof mgr.getPeersList === "function") {
+				livePeers = mgr.getPeersList();
+			}
+		}
+
+		const localClientId = mgr?.userMeta?.clientId || "";
+		const combinedIncoming = [];
+		for (const ym of ydocMembers) {
+			combinedIncoming.push({
+				...ym,
+				online: false,
+				isSelf: !!(localClientId && ym.clientId === localClientId)
+			});
+		}
+		for (const p of livePeers) {
+			if (!p) continue;
+			if (!p.isSelf && p.hasAwareness === false && (!p.clientId || p.name === "Connecting…")) continue;
+			combinedIncoming.push({
+				clientId: p.clientId || p.peerId || "",
+				name: p.name || "Collaborator",
+				color: p.color || "#10B981",
+				isHost: !!p.isHost,
+				joinedAt: p.joinedAt || Date.now(),
+				lastSeenAt: Date.now(),
+				activeFileName: p.activeFile?.name || "",
+				online: true,
+				isSelf: !!(p.isSelf || (localClientId && p.clientId === localClientId))
+			});
+		}
+
+		const members = mergeCollabMembersList(ws.collabMembers || [], combinedIncoming);
+		const onlineCount = isLiveSession ? members.filter(m => m.online).length : 0;
+		const hostMember = members.find(m => m.isHost);
+		const hostName = liveHostName || ws.sharedBy || hostMember?.name || "";
+		const scope = liveScope || ws.collabScope || (ws.collabRoomId && String(ws.collabRoomId).startsWith("note_") ? "note" : "workspace");
+		const strategy = liveStrategy || ws.collabStrategy || "";
+		const startedAt = liveStartedAt || ws.collabStartedAt || null;
+		const joinedAt = ws.collabJoinedAt || ws.createdAt || startedAt || null;
+		const lastActiveAt = ws.collabLastActiveAt || ws.lastOpenedAt || ws.createdAt || null;
+
+		return {
+			displayRoomId,
+			isLiveSession,
+			hasCollabInfo: !!(ws.isCollab || displayRoomId || members.length > 0 || isLiveSession),
+			hostName,
+			scope,
+			strategy,
+			startedAt,
+			joinedAt,
+			lastActiveAt,
+			members,
+			onlineCount,
+			totalMembers: members.length
+		};
+	}
+
+	function renderWorkspaceInfoModal(ws) {
+		const overlay = document.getElementById("wsInfoModalOverlay");
+		const iconEl = document.getElementById("wsInfoModalIcon");
+		const titleEl = document.getElementById("wsInfoModalTitle");
+		const subtitleEl = document.getElementById("wsInfoModalSubtitle");
+		const bodyEl = document.getElementById("wsInfoModalBody");
+		const openBtn = document.getElementById("wsInfoOpenBtn");
+		if (!overlay || !bodyEl || !ws) return;
+
+		const snap = getWorkspaceCollabSnapshot(ws);
+		const fileCount = (ws.id === activeWsId && Array.isArray(files)) ? countAllFiles(files) : (ws.fileCount || 0);
+		const scopeLabel = snap.scope === "note" ? "Single Note" : "Entire Workspace";
+
+		if (iconEl) {
+			iconEl.innerHTML = snap.hasCollabInfo
+				? '<i data-lucide="users" size="18"></i>'
+				: (ws.folderName ? '<i data-lucide="folder" size="18"></i>' : '<i data-lucide="hard-drive" size="18"></i>');
+		}
+		if (titleEl) titleEl.textContent = ws.name || "Untitled Workspace";
+		if (subtitleEl) {
+			if (ws.isCollab) {
+				subtitleEl.textContent = snap.isLiveSession
+					? `Live Collaboration · ${scopeLabel}`
+					: `Shared Workspace · ${scopeLabel}`;
+			} else if (snap.hasCollabInfo) {
+				subtitleEl.textContent = snap.isLiveSession
+					? `Live Hosting · ${scopeLabel}`
+					: `${ws.folderName ? `Folder (${ws.folderName})` : "Local Workspace"} · Shared Session`;
+			} else {
+				subtitleEl.textContent = ws.folderName
+					? `Local Disk Folder · ${ws.folderName}`
+					: "Local IndexedDB Workspace";
+			}
+		}
+
+		if (openBtn) {
+			const shouldShowOpen = ws.id !== activeWsId || !welcomeScreen.classList.contains("hidden");
+			openBtn.classList.toggle("hidden", !shouldShowOpen);
+			openBtn.onclick = async () => {
+				hideWorkspaceInfoModal();
+				await openWorkspace(ws.id);
+			};
+		}
+
+		let html = "";
+		if (snap.hasCollabInfo) {
+			const hostDisplay = snap.hostName || "Unknown";
+			const roomDisplay = snap.displayRoomId || "—";
+			const primaryTime = ws.isCollab ? (snap.joinedAt || snap.startedAt) : (snap.startedAt || snap.joinedAt);
+			const primaryLabel = ws.isCollab ? "Joined On" : "Session Started";
+			let primarySub = primaryTime ? timeAgo(primaryTime) : "Not recorded";
+			if (ws.isCollab && snap.startedAt && snap.joinedAt && Math.abs(snap.joinedAt - snap.startedAt) > 5000) {
+				primarySub = `Started ${formatDateTime(snap.startedAt)} · ${timeAgo(primaryTime)}`;
+			}
+
+			const memberRowsHtml = snap.members.length > 0
+				? snap.members.map(m => {
+					const nameStr = m.name || "Collaborator";
+					const initial = escHtml(nameStr.charAt(0).toUpperCase() || "C");
+					const color = /^#[0-9a-fA-F]{3,8}$/.test(m.color || "") ? m.color : "#10B981";
+					const metaParts = [];
+					if (m.online) {
+						metaParts.push("Online now");
+					} else if (m.lastSeenAt || m.joinedAt) {
+						metaParts.push(`Seen ${timeAgo(m.lastSeenAt || m.joinedAt)}`);
+					}
+					if (m.activeFileName) {
+						metaParts.push(`Editing ${m.activeFileName}`);
+					}
+					if (m.joinedAt) {
+						const t = formatTimeOnly(m.joinedAt);
+						if (t) metaParts.push(`Joined ${t}`);
+					}
+					const roleTags = [
+						m.isHost ? '<span class="ws-info-role-tag host">Host</span>' : "",
+						m.isSelf ? '<span class="ws-info-role-tag">You</span>' : ""
+					].filter(Boolean).join("");
+
+					return `
+						<div class="ws-info-member-row">
+							<div class="ws-info-member-left">
+								<div class="ws-info-member-avatar" style="background: ${color}">${initial}</div>
+								<div class="ws-info-member-info">
+									<div class="ws-info-member-name">
+										<span>${escHtml(nameStr)}</span>
+										${roleTags}
+									</div>
+									<div class="ws-info-member-meta">${escHtml(metaParts.join(" · ") || "Member")}</div>
+								</div>
+							</div>
+							<span class="ws-info-online-dot ${m.online ? "" : "offline"}" title="${m.online ? "Online" : "Offline"}"></span>
+						</div>
+					`;
+				}).join("")
+				: `<div class="ws-info-member-row"><div class="ws-info-member-meta">No member activity recorded yet.</div></div>`;
+
+			const countLabel = snap.isLiveSession
+				? `${snap.totalMembers} total · ${snap.onlineCount} online`
+				: `${snap.totalMembers} member${snap.totalMembers !== 1 ? "s" : ""}`;
+
+			html = `
+				<div class="ws-info-grid">
+					<div class="ws-info-item">
+						<div class="ws-info-label">${ws.isCollab ? "Shared By" : "Host"}</div>
+						<div class="ws-info-value">${escHtml(hostDisplay)}</div>
+						<div class="ws-info-subvalue">${snap.isLiveSession ? "Active P2P session" : "Session host"}</div>
+					</div>
+					<div class="ws-info-item">
+						<div class="ws-info-label">Room ID</div>
+						<div class="ws-info-value-row">
+							<span class="ws-info-value mono" title="${escHtml(roomDisplay)}">${escHtml(roomDisplay)}</span>
+							${snap.displayRoomId ? `<button type="button" class="ws-info-copy-btn" data-copy="${escHtml(snap.displayRoomId)}" onclick="copyWorkspaceInfoValue(this.dataset.copy, this)"><i data-lucide="copy" size="12"></i><span>Copy</span></button>` : ""}
+						</div>
+						<div class="ws-info-subvalue">${escHtml(scopeLabel)} · ${escHtml(getCollabStrategyLabel(snap.strategy))}</div>
+					</div>
+					<div class="ws-info-item">
+						<div class="ws-info-label">${primaryLabel}</div>
+						<div class="ws-info-value">${escHtml(formatDateTime(primaryTime))}</div>
+						<div class="ws-info-subvalue">${escHtml(primarySub)}</div>
+					</div>
+					<div class="ws-info-item">
+						<div class="ws-info-label">Last Active</div>
+						<div class="ws-info-value">${escHtml(formatDateTime(snap.lastActiveAt))}</div>
+						<div class="ws-info-subvalue">${fileCount} file${fileCount !== 1 ? "s" : ""} · ${escHtml(timeAgo(snap.lastActiveAt))}</div>
+					</div>
+				</div>
+				<div class="ws-info-members-section">
+					<div class="ws-info-members-header">
+						<span class="ws-info-members-title">Joined Users</span>
+						<span class="ws-info-count-pill" id="wsInfoMemberCountPill">${escHtml(countLabel)}</span>
+					</div>
+					<div class="ws-info-members-list" id="wsInfoMembersList">
+						${memberRowsHtml}
+					</div>
+				</div>
+			`;
+		} else {
+			const storageTitle = ws.folderName ? "Local Folder" : "Local Storage";
+			const storageSub = ws.folderName ? `Disk folder: ${ws.folderName}` : "Saved in browser IndexedDB";
+			html = `
+				<div class="ws-info-grid">
+					<div class="ws-info-item">
+						<div class="ws-info-label">Storage</div>
+						<div class="ws-info-value">${escHtml(storageTitle)}</div>
+						<div class="ws-info-subvalue">${escHtml(storageSub)}</div>
+					</div>
+					<div class="ws-info-item">
+						<div class="ws-info-label">Files</div>
+						<div class="ws-info-value">${fileCount} file${fileCount !== 1 ? "s" : ""}</div>
+						<div class="ws-info-subvalue">${ws.id === activeWsId ? "Currently selected" : "Ready to open"}</div>
+					</div>
+					<div class="ws-info-item">
+						<div class="ws-info-label">Created</div>
+						<div class="ws-info-value">${escHtml(formatDateTime(ws.createdAt))}</div>
+						<div class="ws-info-subvalue">${escHtml(timeAgo(ws.createdAt))}</div>
+					</div>
+					<div class="ws-info-item">
+						<div class="ws-info-label">Last Opened</div>
+						<div class="ws-info-value">${escHtml(formatDateTime(ws.lastOpenedAt || ws.createdAt))}</div>
+						<div class="ws-info-subvalue">${escHtml(timeAgo(ws.lastOpenedAt || ws.createdAt))}</div>
+					</div>
+				</div>
+			`;
+		}
+
+		bodyEl.innerHTML = html;
+		if (window.lucide) window.lucide.createIcons();
+	}
+
+	window.showWorkspaceInfo = function (wsId) {
+		const ws = workspaces.find(w => w.id === wsId);
+		const overlay = document.getElementById("wsInfoModalOverlay");
+		if (!ws || !overlay) return;
+		activeInfoModalWsId = wsId;
+		renderWorkspaceInfoModal(ws);
+		overlay.classList.add("active");
+	};
+
+	window.hideWorkspaceInfoModal = function () {
+		const overlay = document.getElementById("wsInfoModalOverlay");
+		if (overlay) overlay.classList.remove("active");
+		activeInfoModalWsId = null;
+	};
+
+	window.copyWorkspaceInfoValue = function (val, btn) {
+		if (!val) return;
+		const markCopied = () => {
+			if (!btn) return;
+			const orig = btn.innerHTML;
+			btn.innerHTML = '<i data-lucide="check" size="12"></i><span>Copied</span>';
+			if (window.lucide) window.lucide.createIcons();
+			setTimeout(() => {
+				if (btn.isConnected) {
+					btn.innerHTML = orig;
+					if (window.lucide) window.lucide.createIcons();
+				}
+			}, 1500);
+		};
+		if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+			navigator.clipboard.writeText(val).then(markCopied).catch(() => {
+				const ta = document.createElement("textarea");
+				ta.value = val;
+				ta.style.position = "fixed";
+				ta.style.opacity = "0";
+				document.body.appendChild(ta);
+				ta.select();
+				try { document.execCommand("copy"); markCopied(); } catch (_) { }
+				ta.remove();
+			});
+		} else {
+			const ta = document.createElement("textarea");
+			ta.value = val;
+			ta.style.position = "fixed";
+			ta.style.opacity = "0";
+			document.body.appendChild(ta);
+			ta.select();
+			try { document.execCommand("copy"); markCopied(); } catch (_) { }
+			ta.remove();
+		}
+	};
+
+	function refreshWorkspaceInfoIfOpen(wsId = null) {
+		const overlay = document.getElementById("wsInfoModalOverlay");
+		if (!overlay || !overlay.classList.contains("active") || !activeInfoModalWsId) return;
+		if (wsId && activeInfoModalWsId !== wsId) return;
+		const ws = workspaces.find(w => w.id === activeInfoModalWsId);
+		if (ws) renderWorkspaceInfoModal(ws);
+	}
+
+	document.getElementById("wsInfoModalOverlay")?.addEventListener("click", (e) => {
+		if (e.target && e.target.id === "wsInfoModalOverlay") {
+			hideWorkspaceInfoModal();
+		}
+	});
+
+	document.addEventListener("keydown", (e) => {
+		if (e.key === "Escape") {
+			const overlay = document.getElementById("wsInfoModalOverlay");
+			if (overlay && overlay.classList.contains("active")) {
+				e.preventDefault();
+				e.stopImmediatePropagation();
+				hideWorkspaceInfoModal();
+			}
+		}
+	});
 
 	// ============================================================
 	// WORKSPACE DROPDOWN (GitHub Style)
@@ -1248,6 +1688,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 				});
 				if (validTab) selectedId = validTab;
 			}
+			selectedTreeId = selectedId;
+			explorerRootSelected = false;
 
 			// Save active workspace ID so page reload returns here directly
 			try {
@@ -2928,56 +3370,85 @@ document.addEventListener("DOMContentLoaded", async () => {
 	// ============================================================
 	// FILE OPERATIONS
 	// ============================================================
-	function getTarget() {
-		if (!selectedId) return { array: files, node: null };
-		const n = findNode(files, selectedId);
+	function getTarget(explicitTargetId = null) {
+		const targetId = (typeof explicitTargetId === "string" && explicitTargetId)
+			? explicitTargetId
+			: (explorerRootSelected ? null : (selectedTreeId || selectedId));
+		if (!targetId) return { array: files, node: null };
+		const n = findNode(files, targetId);
 		if (!n) return { array: files, node: null };
-		if (n.type === "folder") return { array: n.children, node: n };
-		const p = findParent(files, selectedId);
+		if (n.type === "folder") {
+			if (!Array.isArray(n.children)) n.children = [];
+			return { array: n.children, node: n };
+		}
+		const p = findParent(files, targetId);
 		return { array: p ? p.children : files, node: p };
 	}
 
-	window.addFile = async function () {
+	function expandAncestors(nodeId) {
+		const pathNodes = getPath(nodeId) || [];
+		for (let i = 0; i < pathNodes.length - 1; i++) {
+			if (pathNodes[i]?.type === "folder") {
+				pathNodes[i].isOpen = true;
+			}
+		}
+	}
+
+	window.addFile = async function (explicitTargetId = null) {
 		if (isAddingFile) return;
 		isAddingFile = true;
+		let nf = null;
 		try {
 			await autoSaveCurrentFile();
-			const t = getTarget();
+			const t = getTarget(explicitTargetId);
 			let name = "untitled.md", c = 1;
 			while (nameExistsInArray(t.array, name)) name = `untitled-${c++}.md`;
-			const nf = { id: uid("file"), name, type: "file", content: "" };
+			nf = { id: uid("file"), name, type: "file", content: "" };
 			t.array.push(nf);
 			if (t.node) t.node.isOpen = true;
 			if (!openTabs.includes(nf.id)) {
 				openTabs.push(nf.id);
 			}
 			selectedId = nf.id;
+			selectedTreeId = nf.id;
+			explorerRootSelected = false;
+			expandAncestors(nf.id);
 			persistCurrent();
 			render();
-			await loadFile();
-			syncWorkspace();
-			notifyCollabTreeChanged();
-			setTimeout(() => beginInlineRename(nf.id), 60);
 		} finally {
 			isAddingFile = false;
 		}
+		if (nf) {
+			await loadFile();
+			syncWorkspace();
+			notifyCollabTreeChanged();
+			clearTimeout(inlineRenameTimer);
+			const createdId = nf.id;
+			inlineRenameTimer = setTimeout(() => {
+				if (selectedId === createdId) beginInlineRename(createdId);
+			}, 60);
+		}
 	};
 
-	window.addFolder = async function () {
+	window.addFolder = async function (explicitTargetId = null) {
 		if (selectedId && findNode(files, selectedId)?.type === "file") {
 			await autoSaveCurrentFile();
 		}
-		const t = getTarget();
+		const t = getTarget(explicitTargetId);
 		let name = "New Folder", c = 1;
 		while (nameExistsInArray(t.array, name)) name = `New Folder ${c++}`;
 		const nf = { id: uid("folder"), name, type: "folder", isOpen: true, children: [] };
 		t.array.push(nf);
 		if (t.node) t.node.isOpen = true;
-		// Leave selectedId pointing to current active file to prevent stale un-savable editor state
+		// Track selected folder in Explorer while keeping selectedId on active editor file
+		selectedTreeId = nf.id;
+		explorerRootSelected = false;
+		expandAncestors(nf.id);
 		persistCurrent();
 		render();
 		notifyCollabTreeChanged();
-		setTimeout(() => beginInlineRename(nf.id), 40);
+		clearTimeout(inlineRenameTimer);
+		inlineRenameTimer = setTimeout(() => beginInlineRename(nf.id), 40);
 		syncWorkspace();
 	};
 
@@ -3014,6 +3485,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 	window.collapseAllFolders = function () {
 		const changed = collapseFoldersRecursive(files);
+		if (selectedTreeId && findNode(files, selectedTreeId)?.type === "folder") {
+			selectedTreeId = null;
+			document.querySelectorAll(".file-item.folder-selected").forEach(x => x.classList.remove("folder-selected"));
+		}
 		if (changed) {
 			persistCurrent();
 			render();
@@ -3066,6 +3541,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 			if (deletedIds.has(selectedId)) {
 				selectedId = openTabs.length > 0 ? openTabs[openTabs.length - 1] : null;
 				await loadFile();
+			}
+			if (deletedIds.has(selectedTreeId)) {
+				selectedTreeId = selectedId;
 			}
 			persistCurrent(); render(); syncWorkspace(); notifyCollabTreeChanged();
 		}, true);
@@ -3335,8 +3813,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 				folderNode.children = folderNode.children || [];
 				targetArr = folderNode.children;
 			}
-		} else if (selectedId) {
-			const selNode = findNode(files, selectedId);
+		} else if (!explorerRootSelected && (selectedTreeId || selectedId)) {
+			const selNode = findNode(files, selectedTreeId || selectedId);
 			if (selNode && selNode.type === "folder") {
 				selNode.isOpen = true;
 				selNode.children = selNode.children || [];
@@ -3375,6 +3853,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 		}
 		if (lastOpenedId) {
 			selectedId = lastOpenedId;
+			selectedTreeId = lastOpenedId;
+			explorerRootSelected = false;
 			const ws = workspaces.find(w => w.id === activeWsId);
 			if (ws) {
 				ws.fileCount = countAllFiles(files);
@@ -3409,12 +3889,16 @@ document.addEventListener("DOMContentLoaded", async () => {
 	// CONTEXT MENU
 	// ============================================================
 	const contextMenu = document.getElementById("contextMenu");
+	const ctxNewFile = document.getElementById("ctxNewFile");
+	const ctxNewFolder = document.getElementById("ctxNewFolder");
 	const ctxRename = document.getElementById("ctxRename");
 	const ctxExport = document.getElementById("ctxExport");
 	const ctxDelete = document.getElementById("ctxDelete");
 	let ctxNodeId = null;
 
 	window.addEventListener("click", () => contextMenu.classList.add("hidden"));
+	if (ctxNewFile) ctxNewFile.onclick = () => { const tid = ctxNodeId; contextMenu.classList.add("hidden"); if (tid) addFile(tid); };
+	if (ctxNewFolder) ctxNewFolder.onclick = () => { const tid = ctxNodeId; contextMenu.classList.add("hidden"); if (tid) addFolder(tid); };
 	ctxRename.onclick = () => { if (ctxNodeId) renameNode(ctxNodeId); contextMenu.classList.add("hidden"); };
 	ctxExport.onclick = () => { if (ctxNodeId) exportFolder(ctxNodeId); contextMenu.classList.add("hidden"); };
 	ctxDelete.onclick = () => { if (ctxNodeId) deleteNode(ctxNodeId); contextMenu.classList.add("hidden"); };
@@ -3550,6 +4034,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 	// ============================================================
 	window.openTab = async function (id) {
 		if (!id) return;
+		selectedTreeId = id;
+		explorerRootSelected = false;
+		document.querySelectorAll(".file-item.folder-selected").forEach(x => x.classList.remove("folder-selected"));
 		if (selectedId === id) {
 			if (!openTabs.includes(id)) {
 				openTabs.push(id);
@@ -3599,6 +4086,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 				selectedId = nextId;
 			} else {
 				selectedId = null;
+			}
+			if (selectedTreeId === id) {
+				selectedTreeId = selectedId;
 			}
 			await loadFile();
 		}
@@ -3792,7 +4282,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 			if (!show) continue;
 
 			const el = document.createElement("div");
-			el.className = "file-item" + (node.id === selectedId ? " active" : "");
+			el.className = "file-item" + (node.id === selectedId ? " active" : "") + (node.type === "folder" && node.id === selectedTreeId && !explorerRootSelected ? " folder-selected" : "");
 			el.setAttribute("data-id", node.id);
 			if (node.type === "file") {
 				el.setAttribute("data-ext", (node.name.split(".").pop() || "").toLowerCase());
@@ -3839,16 +4329,29 @@ document.addEventListener("DOMContentLoaded", async () => {
 			// Actions
 			const acts = document.createElement("div");
 			acts.className = "actions";
-			acts.innerHTML = `
-				<span class="action-btn" title="Rename" onclick="event.stopPropagation(); renameNode('${node.id}')"><i data-lucide="pencil" size="13"></i></span>
-				<span class="action-btn action-btn-danger" title="Delete" onclick="event.stopPropagation(); deleteNode('${node.id}')"><i data-lucide="trash-2" size="13"></i></span>
-			`;
+			if (node.type === "folder") {
+				acts.innerHTML = `
+					<span class="action-btn" title="New File" onclick="event.stopPropagation(); addFile('${node.id}')"><i data-lucide="file-plus" size="13"></i></span>
+					<span class="action-btn" title="New Folder" onclick="event.stopPropagation(); addFolder('${node.id}')"><i data-lucide="folder-plus" size="13"></i></span>
+					<span class="action-btn" title="Rename" onclick="event.stopPropagation(); renameNode('${node.id}')"><i data-lucide="pencil" size="13"></i></span>
+					<span class="action-btn action-btn-danger" title="Delete" onclick="event.stopPropagation(); deleteNode('${node.id}')"><i data-lucide="trash-2" size="13"></i></span>
+				`;
+			} else {
+				acts.innerHTML = `
+					<span class="action-btn" title="Rename" onclick="event.stopPropagation(); renameNode('${node.id}')"><i data-lucide="pencil" size="13"></i></span>
+					<span class="action-btn action-btn-danger" title="Delete" onclick="event.stopPropagation(); deleteNode('${node.id}')"><i data-lucide="trash-2" size="13"></i></span>
+				`;
+			}
 			el.appendChild(acts);
 
 			// Click
 			el.onclick = async (e) => {
 				if (e.target.closest(".action-btn")) return;
 				if (node.type === "folder") {
+					selectedTreeId = node.id;
+					explorerRootSelected = false;
+					fileTreeEl?.querySelectorAll(".file-item.folder-selected").forEach(x => x.classList.remove("folder-selected"));
+					el.classList.add("folder-selected");
 					node.isOpen = !node.isOpen;
 					persistCurrent();
 					updateCollapseFoldersBtnState();
@@ -3881,9 +4384,15 @@ document.addEventListener("DOMContentLoaded", async () => {
 			el.oncontextmenu = (e) => {
 				e.preventDefault();
 				ctxNodeId = node.id;
+				if (node.type === "folder") {
+					selectedTreeId = node.id;
+					explorerRootSelected = false;
+					fileTreeEl?.querySelectorAll(".file-item.folder-selected").forEach(x => x.classList.remove("folder-selected"));
+					el.classList.add("folder-selected");
+				}
 				ctxExport.style.display = node.type === "folder" ? "flex" : "none";
 				let top = e.clientY, left = e.clientX;
-				if (top + 120 > window.innerHeight) top = Math.max(8, window.innerHeight - 120);
+				if (top + 180 > window.innerHeight) top = Math.max(8, window.innerHeight - 180);
 				if (left + 170 > window.innerWidth) left = Math.max(8, window.innerWidth - 170);
 				contextMenu.style.top = top + "px";
 				contextMenu.style.left = left + "px";
@@ -5305,6 +5814,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 	// ============================================================
 	fileTreeEl.addEventListener("click", async (e) => {
 		if (e.target === fileTreeEl) {
+			selectedTreeId = null;
+			explorerRootSelected = true;
+			fileTreeEl.querySelectorAll(".file-item.folder-selected").forEach(x => x.classList.remove("folder-selected"));
 			if (openTabs.length === 0 && selectedId) {
 				await autoSaveCurrentFile();
 				selectedId = null;
@@ -5634,32 +6146,51 @@ document.addEventListener("DOMContentLoaded", async () => {
 		renderWorkspaceCards: () => renderWorkspaceCards(),
 		ensureCollabWorkspace: async (wsName, roomId, extraMeta = {}) => {
 			let target = workspaces.find(w => w.isCollab && w.collabRoomId === roomId);
+			const now = Date.now();
+			const cleanDisplayId = extraMeta.displayRoomId || String(roomId).replace(/^note_/, "");
 			if (!target) {
 				const cleanName = (wsName || "").trim() || "Shared Workspace";
 				target = {
 					id: uid("ws"),
 					name: cleanName,
-					createdAt: Date.now(),
-					lastOpenedAt: Date.now(),
+					createdAt: now,
+					lastOpenedAt: now,
 					folderName: null,
 					fileCount: 0,
 					isCollab: true,
 					collabRoomId: roomId,
+					collabDisplayRoomId: cleanDisplayId,
 					sharedBy: extraMeta.hostName || "",
-					collabScope: extraMeta.scope || "workspace"
+					collabScope: extraMeta.scope || "workspace",
+					collabStrategy: extraMeta.strategy || "",
+					collabStartedAt: extraMeta.startedAt || null,
+					collabJoinedAt: now,
+					collabLastActiveAt: now,
+					collabMembers: mergeCollabMembersList([], extraMeta.members || [])
 				};
 				workspaces.push(target);
 				saveWorkspaceMeta();
 				renderWorkspaceCards();
-			} else if (wsName || extraMeta.hostName) {
+			} else {
 				let changed = false;
 				if (wsName && target.name !== wsName) { target.name = wsName; changed = true; }
 				if (extraMeta.hostName && target.sharedBy !== extraMeta.hostName) { target.sharedBy = extraMeta.hostName; changed = true; }
+				if (cleanDisplayId && target.collabDisplayRoomId !== cleanDisplayId) { target.collabDisplayRoomId = cleanDisplayId; changed = true; }
+				if (extraMeta.scope && target.collabScope !== extraMeta.scope) { target.collabScope = extraMeta.scope; changed = true; }
+				if (extraMeta.strategy && target.collabStrategy !== extraMeta.strategy) { target.collabStrategy = extraMeta.strategy; changed = true; }
+				if (extraMeta.startedAt && !target.collabStartedAt) { target.collabStartedAt = extraMeta.startedAt; changed = true; }
+				if (!target.collabJoinedAt) { target.collabJoinedAt = target.createdAt || now; changed = true; }
+				target.collabLastActiveAt = now;
+				if (Array.isArray(extraMeta.members) && extraMeta.members.length > 0) {
+					target.collabMembers = mergeCollabMembersList(target.collabMembers || [], extraMeta.members);
+					changed = true;
+				}
 				if (changed) saveWorkspaceMeta();
 			}
 			await openWorkspace(target.id);
 			welcomeScreen.classList.add("hidden");
 			appShell.classList.remove("hidden");
+			refreshWorkspaceInfoIfOpen(target.id);
 			return target;
 		},
 		reconcileCollabFile: async (tempFileId, realName, syncedContent = "", extraMeta = {}) => {
@@ -5668,8 +6199,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 			if (targetWs) {
 				let changed = false;
 				if (targetWs.name !== realName) { targetWs.name = realName; changed = true; }
+				if (extraMeta.roomId && targetWs.collabRoomId !== extraMeta.roomId) { targetWs.collabRoomId = extraMeta.roomId; changed = true; }
+				if (extraMeta.displayRoomId && targetWs.collabDisplayRoomId !== extraMeta.displayRoomId) { targetWs.collabDisplayRoomId = extraMeta.displayRoomId; changed = true; }
 				if (extraMeta.hostName && targetWs.sharedBy !== extraMeta.hostName) { targetWs.sharedBy = extraMeta.hostName; changed = true; }
-				if (changed) { saveWorkspaceMeta(); renderWorkspaceCards(); }
+				if (extraMeta.strategy && targetWs.collabStrategy !== extraMeta.strategy) { targetWs.collabStrategy = extraMeta.strategy; changed = true; }
+				if (extraMeta.startedAt && !targetWs.collabStartedAt) { targetWs.collabStartedAt = extraMeta.startedAt; changed = true; }
+				if (changed) { saveWorkspaceMeta(); renderWorkspaceCards(); refreshWorkspaceInfoIfOpen(targetWs.id); }
 			}
 
 			const existingReal = files.find(f => f.type === "file" && f.name === realName);
@@ -5820,8 +6355,79 @@ document.addEventListener("DOMContentLoaded", async () => {
 				ws.sharedBy = hostName;
 				saveWorkspaceMeta();
 				renderWorkspaceCards();
+				refreshWorkspaceInfoIfOpen(ws.id);
 			}
 		},
+		updateCollabWorkspaceInfo: (info = {}) => {
+			if (!info || typeof info !== "object") return;
+			let target = null;
+			if (info.isHost) {
+				target = (info.workspaceId ? workspaces.find(w => w.id === info.workspaceId && !w.isCollab) : null)
+					|| workspaces.find(w => w.id === activeWsId && !w.isCollab)
+					|| workspaces.find(w => w.id === activeWsId);
+			} else {
+				target = (info.roomKey ? workspaces.find(w => w.isCollab && w.collabRoomId === info.roomKey) : null)
+					|| workspaces.find(w => w.id === activeWsId && w.isCollab);
+			}
+			if (!target) return;
+
+			let changed = false;
+			if (info.displayRoomId && target.collabDisplayRoomId && target.collabDisplayRoomId !== info.displayRoomId) {
+				target.collabMembers = [];
+				target.collabStartedAt = null;
+				target.collabJoinedAt = null;
+				changed = true;
+			}
+			if (info.hostName && target.sharedBy !== info.hostName) {
+				target.sharedBy = info.hostName;
+				changed = true;
+			}
+			if (info.displayRoomId && target.collabDisplayRoomId !== info.displayRoomId) {
+				target.collabDisplayRoomId = info.displayRoomId;
+				changed = true;
+			}
+			if (info.roomKey && !target.isCollab && target.collabRoomId !== info.roomKey) {
+				target.collabRoomId = info.roomKey;
+				changed = true;
+			}
+			if (info.scope && target.collabScope !== info.scope) {
+				target.collabScope = info.scope;
+				changed = true;
+			}
+			if (info.strategy && target.collabStrategy !== info.strategy) {
+				target.collabStrategy = info.strategy;
+				changed = true;
+			}
+			if (info.startedAt && target.collabStartedAt !== info.startedAt) {
+				target.collabStartedAt = info.startedAt;
+				changed = true;
+			}
+			if (info.joinedAt && !target.collabJoinedAt) {
+				target.collabJoinedAt = info.joinedAt;
+				changed = true;
+			}
+			if (info.lastActiveAt && (!target.collabLastActiveAt || info.lastActiveAt > target.collabLastActiveAt)) {
+				target.collabLastActiveAt = info.lastActiveAt;
+				changed = true;
+			}
+			if (Array.isArray(info.members) && info.members.length > 0) {
+				const merged = mergeCollabMembersList(target.collabMembers || [], info.members);
+				const prevJson = JSON.stringify(target.collabMembers || []);
+				const nextJson = JSON.stringify(merged);
+				if (prevJson !== nextJson) {
+					target.collabMembers = merged;
+					changed = true;
+				}
+			}
+			if (changed) {
+				saveWorkspaceMeta();
+				if (welcomeScreen && !welcomeScreen.classList.contains("hidden")) {
+					renderWorkspaceCards();
+				}
+			}
+			refreshWorkspaceInfoIfOpen(target.id);
+		},
+		refreshWorkspaceInfoIfOpen: (wsId = null) => refreshWorkspaceInfoIfOpen(wsId),
 		isLocalEditing: () => isLocalUserEditing,
 		setLocalEditing: (v) => { isLocalUserEditing = !!v; }
 	};
