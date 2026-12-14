@@ -324,7 +324,7 @@
 			.replace(/<i>(.*?)<\/i>/gi, "*$1*").replace(/<em>(.*?)<\/em>/gi, "*$1*")
 			.replace(/<code[^>]*>(.*?)<\/code>/gi, "`$1`")
 			.replace(/<br\s*\/?>/gi, "\n")
-			.replace(/&nbsp;/g, " ")
+			.replace(/&nbsp;|\u00a0/g, " ")
 			.replace(/&(?:#39|#039);/g, "'")
 			.replace(/&amp;/g, "&")
 			.replace(/&lt;/g, "<")
@@ -525,7 +525,7 @@
 				break;
 			case "paragraph": {
 				const rawText = b.data?.text || "";
-				if (!rawText || rawText === "<br>" || rawText === "<br/>" || rawText.trim() === "") {
+				if (!rawText || rawText === "<br>" || rawText === "<br/>") {
 					lines.push("");
 				} else {
 					lines.push(h2md(rawText));
@@ -609,7 +609,7 @@
 	}
 
 	function textToBlocks(text) {
-		if (!text?.trim()) return [{ type: "paragraph", data: { text: "" } }];
+		if (!text) return [{ type: "paragraph", data: { text: "" } }];
 		const lines = text.split("\n");
 		const blocks = [];
 		let inCode = false, codeBuf = [], tableBuf = [], currentCodeLang = "";
@@ -617,6 +617,30 @@
 		let blankCount = 0;
 		let codeTight = false;
 		let tableTight = false;
+
+		const flushBlanksBeforeBlock = () => {
+			let tight = false;
+			if (blocks.length === 0) {
+				if (blankCount === 1) {
+					blocks.push({ type: "paragraph", data: { text: "", tight: false } });
+					tight = true;
+				} else if (blankCount > 1) {
+					for (let k = 0; k < blankCount - 1; k++) {
+						blocks.push({ type: "paragraph", data: { text: "", tight: k > 0 } });
+					}
+					tight = false;
+				}
+			} else {
+				if (blankCount > 1) {
+					for (let k = 0; k < blankCount - 1; k++) {
+						blocks.push({ type: "paragraph", data: { text: "", tight: true } });
+					}
+				}
+				tight = (blankCount === 0);
+			}
+			blankCount = 0;
+			return tight;
+		};
 
 		const flushCode = () => {
 			if (codeBuf.length || inCode) {
@@ -666,13 +690,7 @@
 					flushCode();
 				} else {
 					flushTable();
-					if (blocks.length > 0 && blankCount > 1) {
-						for (let k = 0; k < blankCount - 1; k++) {
-							blocks.push({ type: "paragraph", data: { text: "", tight: true } });
-						}
-					}
-					codeTight = (blankCount === 0 && blocks.length > 0);
-					blankCount = 0;
+					codeTight = flushBlanksBeforeBlock();
 					inCode = true;
 					currentCodeLang = line.trim().slice(3).trim();
 				}
@@ -687,13 +705,7 @@
 			if (isTableLine) {
 				listStack = [];
 				if (tableBuf.length === 0) {
-					if (blocks.length > 0 && blankCount > 1) {
-						for (let k = 0; k < blankCount - 1; k++) {
-							blocks.push({ type: "paragraph", data: { text: "", tight: true } });
-						}
-					}
-					tableTight = (blankCount === 0 && blocks.length > 0);
-					blankCount = 0;
+					tableTight = flushBlanksBeforeBlock();
 				}
 				tableBuf.push(line.trim());
 				continue;
@@ -701,20 +713,13 @@
 			flushTable();
 
 			const t = line.trim();
-			if (!t) {
+			if (line === "") {
 				listStack = [];
 				blankCount++;
 				continue;
 			}
 
-			if (blocks.length > 0 && blankCount > 1) {
-				for (let k = 0; k < blankCount - 1; k++) {
-					blocks.push({ type: "paragraph", data: { text: "", tight: true } });
-				}
-			}
-
-			const isTight = (blankCount === 0 && blocks.length > 0);
-			blankCount = 0;
+			const isTight = flushBlanksBeforeBlock();
 
 			if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(t)) {
 				listStack = [];
@@ -833,6 +838,12 @@
 			}
 		}
 		flushCode(); flushTable();
+		if (blankCount > 0) {
+			const startTight = blocks.length > 0;
+			for (let k = 0; k < blankCount; k++) {
+				blocks.push({ type: "paragraph", data: { text: "", tight: startTight || k > 0 } });
+			}
+		}
 		return blocks.length ? blocks : [{ type: "paragraph", data: { text: "" } }];
 	}
 
@@ -843,7 +854,7 @@
 			const b = data.blocks[i];
 			const bl = serializeBlockLines(b);
 			const blockText = bl.join("\n");
-			const isEmptyParagraph = (b.type === "paragraph" && (!b.data?.text || b.data.text === "<br>" || b.data.text === "<br/>" || b.data.text.trim() === ""));
+			const isEmptyParagraph = (b.type === "paragraph" && (!b.data?.text || b.data.text === "<br>" || b.data.text === "<br/>"));
 
 			if (i === 0) {
 				result.push(blockText);
@@ -855,7 +866,7 @@
 				}
 			}
 		}
-		return result.join("").replace(/\n+$/, "");
+		return result.join("");
 	}
 
 	function resolveSafeZipPath(rawPath) {
@@ -888,6 +899,59 @@
 		return ["webp", "png", "jpg", "jpeg", "gif", "svg", "bmp", "ico", "avif"].includes(ext);
 	}
 
+	const BINARY_DOCUMENT_MIMES = {
+		pdf: "application/pdf",
+		doc: "application/msword",
+		docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		xls: "application/vnd.ms-excel",
+		xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		ppt: "application/vnd.ms-powerpoint",
+		pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		odt: "application/vnd.oasis.opendocument.text",
+		ods: "application/vnd.oasis.opendocument.spreadsheet",
+		odp: "application/vnd.oasis.opendocument.presentation",
+		rtf: "application/rtf",
+		mp3: "audio/mpeg",
+		wav: "audio/wav",
+		ogg: "audio/ogg",
+		m4a: "audio/mp4",
+		flac: "audio/flac",
+		mp4: "video/mp4",
+		webm: "video/webm",
+		mov: "video/quicktime"
+	};
+
+	function getDocumentCategory(filename) {
+		if (!filename || typeof filename !== "string") return "";
+		const ext = filename.split(".").pop()?.toLowerCase();
+		if (ext === "pdf") return "pdf";
+		if (["doc", "docx", "odt", "rtf"].includes(ext)) return "word";
+		if (["xls", "xlsx", "ods", "csv", "tsv"].includes(ext)) return "spreadsheet";
+		if (["ppt", "pptx", "odp"].includes(ext)) return "presentation";
+		if (["mp3", "wav", "ogg", "m4a", "flac"].includes(ext)) return "audio";
+		if (["mp4", "webm", "mov"].includes(ext)) return "video";
+		return "";
+	}
+
+	function isBinaryDocumentFile(filename) {
+		if (!filename || typeof filename !== "string") return false;
+		const ext = filename.split(".").pop()?.toLowerCase();
+		return Boolean(ext && Object.prototype.hasOwnProperty.call(BINARY_DOCUMENT_MIMES, ext));
+	}
+
+	function isDocumentFile(filename) {
+		return getDocumentCategory(filename) !== "";
+	}
+
+	function getDocumentMimeType(filename) {
+		if (!filename || typeof filename !== "string") return "application/octet-stream";
+		const ext = filename.split(".").pop()?.toLowerCase();
+		if (ext && BINARY_DOCUMENT_MIMES[ext]) return BINARY_DOCUMENT_MIMES[ext];
+		if (ext === "csv") return "text/csv";
+		if (ext === "tsv") return "text/tab-separated-values";
+		return "application/octet-stream";
+	}
+
 	function cloneFileNode(node) {
 		if (!node || typeof node !== "object") return node;
 		const copy = { ...node };
@@ -918,8 +982,8 @@
 					if (!existing) {
 						targetArr.push(cloneFileNode(src));
 					} else {
-						const isSrcImg = !!(src.isBinary || isImg(src.name));
-						const isExistingImg = !!(existing.isBinary || isImg(existing.name));
+						const isSrcImg = !!(src.isBinary || isImg(src.name) || isBinaryDocumentFile(src.name));
+						const isExistingImg = !!(existing.isBinary || isImg(existing.name) || isBinaryDocumentFile(existing.name));
 
 						if (isSrcImg || isExistingImg) {
 							// For binary / image attachments, preserve valid content and prevent duplicate (local) files
@@ -1029,6 +1093,10 @@
 	const KeepLocalMarkdown = {
 		isMarkdownFile,
 		isImageFile,
+		isDocumentFile,
+		isBinaryDocumentFile,
+		getDocumentCategory,
+		getDocumentMimeType,
 		computeBlobHash,
 		areBlobsEqual,
 		cloneFileNode,

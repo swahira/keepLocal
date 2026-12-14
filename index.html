@@ -15,6 +15,36 @@
         rel="stylesheet">
     <link rel="stylesheet" href="css/styles.css" />
     <script src="https://unpkg.com/lucide@1.48.0/dist/umd/lucide.min.js"></script>
+    <script>
+        (function () {
+            if (!window.lucide || typeof window.lucide.createIcons !== "function") return;
+            const origCreateIcons = window.lucide.createIcons.bind(window.lucide);
+            window.lucide.createIcons = function (opts) {
+                const slots = [];
+                if (typeof document !== "undefined") {
+                    const root = (opts && opts.root) || document;
+                    root.querySelectorAll("[data-lucide][size]").forEach((el) => {
+                        const parent = el.parentNode;
+                        const sz = el.getAttribute("size");
+                        if (!parent || !sz) return;
+                        const idx = Array.prototype.indexOf.call(parent.children, el);
+                        if (idx >= 0) slots.push({ parent, idx, sz });
+                    });
+                }
+                const res = origCreateIcons(opts);
+                for (const slot of slots) {
+                    const svg = slot.parent.children && slot.parent.children[slot.idx];
+                    if (svg && svg.tagName && svg.tagName.toLowerCase() === "svg") {
+                        svg.setAttribute("width", slot.sz);
+                        svg.setAttribute("height", slot.sz);
+                        svg.style.width = slot.sz + "px";
+                        svg.style.height = slot.sz + "px";
+                    }
+                }
+                return res;
+            };
+        })();
+    </script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@editorjs/editorjs@2.31.7"></script>
     <script src="https://cdn.jsdelivr.net/npm/@editorjs/header@2.8.9"></script>
@@ -32,12 +62,34 @@
     <!-- Prism.js Syntax Highlighting -->
     <link id="prismTheme" rel="stylesheet"
         href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+    <script>
+        try {
+            if (localStorage.getItem("keeplocal_global_theme") === "light") {
+                var pLink = document.getElementById("prismTheme");
+                if (pLink) pLink.href = "https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism.min.css";
+            }
+        } catch (_) { }
+    </script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
     <script
         src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
 </head>
 
 <body data-theme="dark">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem("keeplocal_global_theme");
+                if (t === "light" || t === "dark") document.body.setAttribute("data-theme", t);
+                var h = (window.location.hash || "").replace(/^#\/?/, "").toLowerCase();
+                var s = new URLSearchParams(window.location.search);
+                var isWsView = s.has("safe") || s.has("recovery") || (s.get("view") || "").toLowerCase() === "workspaces" || h === "workspaces";
+                if (!isWsView && (h.indexOf("workspace/") === 0 || h.indexOf("collab/") === 0 || localStorage.getItem("keeplocal_active_ws_id"))) {
+                    document.documentElement.classList.add("kl-boot-editor");
+                }
+            } catch (_) { }
+        })();
+    </script>
 
     <!-- ══════════════════════════════════════════════════════
      WELCOME / WORKSPACES SCREEN
@@ -59,7 +111,6 @@
                     <i data-lucide="plus" size="18"></i>
                     <div class="action-btn-text">
                         <span>New Workspace</span>
-                        <small>Start fresh with a new local workspace</small>
                     </div>
                 </button>
 
@@ -67,45 +118,54 @@
                     <i data-lucide="folder-open" size="18"></i>
                     <div class="action-btn-text">
                         <span>Open Folder</span>
-                        <small>Connect an existing folder from your system</small>
                     </div>
+                    <i data-lucide="chevron-right" size="15" class="welcome-action-chevron"></i>
                 </button>
 
                 <button class="welcome-action-btn" onclick="importZipOnWelcome()">
                     <i data-lucide="archive" size="18"></i>
                     <div class="action-btn-text">
                         <span>Import ZIP</span>
-                        <small>Import notes from a ZIP archive</small>
                     </div>
+                    <i data-lucide="chevron-right" size="15" class="welcome-action-chevron"></i>
                 </button>
                 <input type="file" id="welcomeImportInput" accept=".zip" style="display:none"
                     onchange="handleWelcomeImport(event)">
+
+                <button class="welcome-action-btn"
+                    onclick="window.KeepLocalCollabManager && window.KeepLocalCollabManager.openModal({ tab: 'join' })">
+                    <i data-lucide="users" size="18"></i>
+                    <div class="action-btn-text">
+                        <span>Live Collaboration</span>
+                    </div>
+                    <i data-lucide="chevron-right" size="15" class="welcome-action-chevron"></i>
+                </button>
             </div>
 
             <div class="welcome-tips">
-                <div class="welcome-tip">
-                    <i data-lucide="zap" size="13"></i>
-                    <span><b>Ctrl/Cmd+S</b> syncs to connected folder</span>
+                <div class="welcome-tips-header">
+                    <span class="welcome-tips-title">Shortcuts</span>
+                    <button type="button" class="welcome-tips-guide-btn" onclick="toggleHelpModal()"
+                        title="Open Product Guide & All Shortcuts (?)">
+                        <span>Full guide</span>
+                        <kbd>?</kbd>
+                    </button>
                 </div>
                 <div class="welcome-tip">
-                    <i data-lucide="zap" size="13"></i>
-                    <span><b>Alt+N</b> creates a new note</span>
+                    <span>New note</span>
+                    <span class="welcome-tip-keys"><kbd>Alt</kbd><kbd>N</kbd></span>
                 </div>
                 <div class="welcome-tip">
-                    <i data-lucide="zap" size="13"></i>
-                    <span><b>Alt+W</b> closes active note</span>
+                    <span>Save &amp; sync</span>
+                    <span class="welcome-tip-keys"><kbd>Ctrl/Cmd</kbd><kbd>S</kbd></span>
                 </div>
                 <div class="welcome-tip">
-                    <i data-lucide="zap" size="13"></i>
-                    <span>Type <b>/</b> in block editor for commands</span>
+                    <span>Block commands</span>
+                    <span class="welcome-tip-keys"><kbd>/</kbd></span>
                 </div>
                 <div class="welcome-tip">
-                    <i data-lucide="zap" size="13"></i>
-                    <span><b>Ctrl/Cmd+Shift+L</b> toggles theme</span>
-                </div>
-                <div class="welcome-tip welcome-tip-help" onclick="toggleHelpModal()" title="Open Product Guide & Shortcuts (?)">
-                    <i data-lucide="help-circle" size="13"></i>
-                    <span>Press <b>?</b> or <b>Alt+H</b> for product guide</span>
+                    <span>Toggle theme</span>
+                    <span class="welcome-tip-keys"><kbd>Ctrl/Cmd</kbd><kbd>Shift</kbd><kbd>L</kbd></span>
                 </div>
             </div>
 
@@ -118,28 +178,52 @@
         <!-- Right panel: Workspaces list -->
         <div class="welcome-right">
             <div class="welcome-right-header">
-                <h2>Workspaces</h2>
-                <span id="wsCountBadge" class="ws-count-badge">0</span>
-                <button class="ws-card-search-btn" id="wsCardSearchBtn" onclick="toggleWsCardSearch()"
-                    title="Search Workspaces">
-                    <i data-lucide="search" size="15"></i>
-                </button>
-                <input id="wsCardSearchInput" class="ws-card-search-input hidden" placeholder="Search workspaces..."
-                    oninput="filterWorkspaceCards()" />
-                <button class="ws-card-search-btn" id="welcomeHelpBtn" onclick="toggleHelpModal()"
-                    title="Product Guide & Shortcuts (?)">
-                    <i data-lucide="help-circle" size="15"></i>
-                </button>
+                <div class="welcome-right-title-group">
+                    <h2>Workspaces</h2>
+                    <span id="wsCountBadge" class="ws-count-badge">0</span>
+                </div>
+                <div class="welcome-right-actions">
+                    <div class="ws-search-wrap">
+                        <input id="wsCardSearchInput" class="ws-card-search-input hidden"
+                            placeholder="Search workspaces..." aria-label="Search workspaces"
+                            oninput="filterWorkspaceCards()" />
+                        <button class="ws-card-search-btn" id="wsCardSearchBtn" onclick="toggleWsCardSearch()"
+                            title="Search Workspaces" aria-label="Search Workspaces">
+                            <i data-lucide="search" size="16"></i>
+                        </button>
+                    </div>
+                    <button class="ws-card-search-btn" id="welcomeThemeToggle" onclick="toggleTheme()"
+                        title="Toggle Theme (Ctrl/Cmd+Shift+L)" aria-label="Toggle Theme">
+                        <i data-lucide="sun" size="16"></i>
+                    </button>
+                    <button class="ws-card-search-btn" id="welcomeHelpBtn" onclick="toggleHelpModal()"
+                        title="Product Guide & Shortcuts (?)" aria-label="Product Guide & Shortcuts">
+                        <i data-lucide="help-circle" size="16"></i>
+                    </button>
+                </div>
             </div>
 
-            <div id="workspacesList" class="workspaces-list">
-                <!-- Populated by JS -->
-            </div>
+            <div class="welcome-right-body">
+                <div id="workspacesList" class="workspaces-list">
+                    <!-- Populated by JS -->
+                </div>
 
-            <div id="workspacesEmpty" class="workspaces-empty hidden">
-                <i data-lucide="inbox" size="36"></i>
-                <p>No workspaces yet</p>
-                <small>Click "New Workspace" to get started</small>
+                <div id="workspacesEmpty" class="workspaces-empty hidden">
+                    <i data-lucide="inbox" size="36"></i>
+                    <p>No workspaces yet</p>
+                    <small>Click "New Workspace" to get started</small>
+                </div>
+
+                <div id="sharedWorkspacesSection" class="shared-workspaces-section hidden">
+                    <div class="shared-workspaces-header">
+                        <span class="shared-section-icon"><i data-lucide="users" size="14"></i></span>
+                        <h3>Shared with Me</h3>
+                        <span id="sharedWsCountBadge" class="ws-count-badge">0</span>
+                    </div>
+                    <div id="sharedWorkspacesList" class="workspaces-list">
+                        <!-- Populated by JS for joined collab workspaces -->
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -201,27 +285,53 @@
                         <span class="section-title">EXPLORER</span>
                     </div>
                     <div class="section-actions">
-                        <button class="icon-btn" onclick="resyncFromDisk()" title="Refresh / Re-sync from Disk">
-                            <i data-lucide="refresh-cw" size="11"></i>
+                        <button class="icon-btn" onclick="toggleSearchBar()" title="Search Files"
+                            aria-label="Search Files">
+                            <i data-lucide="search" size="13"></i>
                         </button>
-                        <button class="icon-btn" onclick="toggleSearchBar()" title="Search Files">
-                            <i data-lucide="search" size="11"></i>
+                        <button class="icon-btn" onclick="addFile()" title="New File (Alt+N)" aria-label="New File">
+                            <i data-lucide="file-plus" size="13"></i>
                         </button>
-                        <button class="icon-btn" onclick="addFile()" title="New File (Alt+N)">
-                            <i data-lucide="file-plus" size="11"></i>
+                        <button class="icon-btn" onclick="addFolder()" title="New Folder" aria-label="New Folder">
+                            <i data-lucide="folder-plus" size="13"></i>
                         </button>
-                        <button class="icon-btn" onclick="addFolder()" title="New Folder">
-                            <i data-lucide="folder-plus" size="11"></i>
+                        <button class="icon-btn" id="collapseFoldersBtn" onclick="collapseAllFolders()"
+                            title="Collapse Folders in Explorer" aria-label="Collapse Folders in Explorer">
+                            <i data-lucide="copy-minus" size="13"></i>
                         </button>
-                        <button class="icon-btn" onclick="exportAll()" title="Export ZIP">
-                            <i data-lucide="upload" size="11"></i>
-                        </button>
-                        <button class="icon-btn" onclick="document.getElementById('importInput').click()"
-                            title="Import ZIP">
-                            <i data-lucide="download" size="11"></i>
-                        </button>
+                        <div class="more-menu-wrap">
+                            <button class="icon-btn" id="explorerMoreBtn" onclick="toggleExplorerMenu(event)"
+                                title="More actions" aria-label="More Explorer actions">
+                                <i data-lucide="more-horizontal" size="13"></i>
+                            </button>
+                            <div id="explorerMoreMenu" class="overflow-menu hidden">
+                                <button type="button" class="overflow-menu-item"
+                                    onclick="closeAllOverflowMenus(); resyncFromDisk();">
+                                    <i data-lucide="refresh-cw" size="13"></i>
+                                    <span>Refresh from Disk</span>
+                                </button>
+                                <button type="button" class="overflow-menu-item"
+                                    onclick="closeAllOverflowMenus(); exportAll();">
+                                    <i data-lucide="download" size="13"></i>
+                                    <span>Export ZIP</span>
+                                </button>
+                                <button type="button" class="overflow-menu-item"
+                                    onclick="closeAllOverflowMenus(); document.getElementById('importInput').click();">
+                                    <i data-lucide="archive" size="13"></i>
+                                    <span>Import ZIP</span>
+                                </button>
+                                <button type="button" class="overflow-menu-item"
+                                    onclick="closeAllOverflowMenus(); document.getElementById('importFilesInput').click();">
+                                    <i data-lucide="file-up" size="13"></i>
+                                    <span>Import Files…</span>
+                                </button>
+                            </div>
+                        </div>
                         <input type="file" id="importInput" accept=".zip" style="display:none"
                             onchange="handleImport(event)">
+                        <input type="file" id="importFilesInput" multiple
+                            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.csv,.tsv,.md,.markdown,.txt,.json,.html,.css,.js,.ts,.py,.png,.jpg,.jpeg,.webp,.gif,.svg,.bmp,.ico,.avif,.mp3,.wav,.ogg,.m4a,.flac,.mp4,.webm,.mov"
+                            style="display:none" onchange="handleImportFiles(event)">
                     </div>
                 </div>
 
@@ -251,7 +361,8 @@
                     <span>Connect Folder</span>
                 </button>
                 <p id="browserSupportMessage" class="browser-support-message hidden">
-                    ⚠ Folder sync requires a Chromium-based browser.
+                    <i data-lucide="alert-triangle" size="12"></i>
+                    <span>Folder sync requires a Chromium-based browser.</span>
                 </p>
             </div>
         </div>
@@ -275,6 +386,18 @@
                 </button>
                 <div id="breadcrumb"></div>
                 <div class="controls">
+                    <div id="collabActiveBadge" class="collab-badge hidden"
+                        onclick="window.KeepLocalCollabManager && window.KeepLocalCollabManager.openModal()"
+                        title="Live Collaboration Active">
+                        <span class="collab-badge-pulse"></span>
+                        <span id="collabPeerCount">1 online</span>
+                        <div id="collabPeerAvatars" class="collab-peer-avatars"></div>
+                    </div>
+                    <button id="collabBtn" class="control-btn"
+                        onclick="window.KeepLocalCollabManager && window.KeepLocalCollabManager.openModal()"
+                        title="Live Collaboration (P2P)">
+                        <i data-lucide="users" size="15"></i>
+                    </button>
                     <div id="modeSwitchGroup" class="mode-switch-group hidden">
                         <button id="modeBlockBtn" class="mode-btn active" onclick="switchEditorMode('block')"
                             title="Block Editor">
@@ -285,6 +408,10 @@
                         </button>
                     </div>
                     <div id="textControlsGroup" class="text-controls-group hidden">
+                        <button id="csvPreviewBtn" class="control-btn hidden" onclick="toggleCsvTablePreview()"
+                            title="Preview as Table">
+                            <i data-lucide="table" size="15"></i>
+                        </button>
                         <button class="control-btn" onclick="changeFontSize(-1)" title="Decrease Font Size">
                             <i data-lucide="minus" size="15"></i>
                         </button>
@@ -299,7 +426,8 @@
                     <button id="themeToggle" class="control-btn" onclick="toggleTheme()" title="Toggle Theme">
                         <i data-lucide="sun" size="15"></i>
                     </button>
-                    <button id="helpToggle" class="control-btn" onclick="toggleHelpModal()" title="Help & Shortcuts (? / Alt+H)">
+                    <button id="helpToggle" class="control-btn" onclick="toggleHelpModal()"
+                        title="Help & Shortcuts (? / Alt+H)">
                         <i data-lucide="help-circle" size="15"></i>
                     </button>
                 </div>
@@ -315,7 +443,8 @@
                         <i data-lucide="file-text" size="48"></i>
                     </div>
                     <p>No open note</p>
-                    <small>Select a note from the explorer, press <b>Alt+N</b>, or <a href="javascript:void(0)" onclick="addFile()" class="empty-state-link">create a new note</a></small>
+                    <small>Select a note from the explorer, press <b>Alt+N</b>, or <a href="javascript:void(0)"
+                            onclick="addFile()" class="empty-state-link">create a new note</a></small>
                 </div>
                 <div id="editorjs" class="editorjs-wrapper"></div>
                 <div id="plainEditorWrapper" class="plain-editor-wrapper hidden">
@@ -325,6 +454,8 @@
                         <textarea id="editor" spellcheck="false" placeholder="Start typing..."></textarea>
                     </div>
                 </div>
+                <!-- Live Collaborators Cursors & Highlights Layer -->
+                <div id="collabCursorOverlay" class="collab-cursor-overlay"></div>
                 <div id="imageViewerWrapper" class="image-viewer-wrapper hidden">
                     <div class="image-viewer-toolbar">
                         <span id="imageViewerInfo" class="image-viewer-info"></span>
@@ -341,15 +472,23 @@
                         <img id="imageViewerImg" class="image-viewer-img" alt="Preview" />
                     </div>
                 </div>
+                <div id="docViewerWrapper" class="doc-viewer-wrapper hidden">
+                    <div class="doc-viewer-toolbar">
+                        <div class="doc-viewer-meta">
+                            <span id="docViewerBadge" class="doc-viewer-badge">DOC</span>
+                            <span id="docViewerInfo" class="doc-viewer-info"></span>
+                        </div>
+                        <div id="docViewerControls" class="doc-viewer-controls"></div>
+                    </div>
+                    <div id="docViewerBody" class="doc-viewer-body"></div>
+                </div>
             </div>
 
             <div class="statusbar">
                 <span id="editorStatus" class="status-left">Block Mode</span>
                 <span id="wsStatusBadge" class="ws-status-badge">No folder</span>
+                <span id="collabStatusBadge" class="ws-status-badge collab-status-badge hidden">P2P Off</span>
                 <span id="cursorPos" class="status-right">Ln 1, Col 1</span>
-                <button id="statusHelpBtn" class="status-help-btn" onclick="toggleHelpModal()" title="Help & Shortcuts (? / Alt+H)">
-                    <i data-lucide="help-circle" size="11"></i> Help (?)
-                </button>
             </div>
         </div>
     </div>
@@ -376,7 +515,8 @@
 
     <!-- Help / Product Guide Modal -->
     <div id="helpModalOverlay" class="modal-overlay">
-        <div class="modal-container help-modal-container" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+        <div class="modal-container help-modal-container" role="dialog" aria-modal="true"
+            aria-labelledby="helpModalTitle">
             <div class="help-modal-header">
                 <div class="help-brand-wrap">
                     <img src="assets/keeplocal.png" alt="KeepLocal" class="help-logo-img">
@@ -385,118 +525,349 @@
                         <p class="help-modal-subtitle">Private, local-first notes editor & markdown workspace</p>
                     </div>
                 </div>
-                <button class="help-close-btn" onclick="hideHelpModal()" title="Close (Esc or ?)" aria-label="Close Help">
+                <button class="help-close-btn" onclick="hideHelpModal()" title="Close (Esc or ?)"
+                    aria-label="Close Help">
                     <i data-lucide="x" size="16"></i>
                 </button>
             </div>
 
             <div class="help-modal-body">
-                <!-- Key Features -->
+                <!-- Overview -->
                 <div class="help-section-title">
-                    <i data-lucide="sparkles" size="14"></i>
-                    <span>Key Features</span>
+                    <span>Overview</span>
                 </div>
-                <div class="help-features-grid">
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="shield-check" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>100% Private & Local</h4>
-                            <p>No login, no cloud databases, and zero tracking. Your notes and files stay strictly on your device.</p>
+                <div class="help-overview-grid">
+                    <div class="help-overview-item">
+                        <div>
+                            <strong>100% Local &amp; Private</strong>
+                            <span>No accounts or cloud; notes stay on your device.</span>
                         </div>
                     </div>
-
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="folder-sync" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>Bi-Directional Folder Sync</h4>
-                            <p>Connect any directory on your computer via File System Access API with automated real-time background sync.</p>
+                    <div class="help-overview-item">
+                        <div>
+                            <strong>Folder Sync &amp; ZIP</strong>
+                            <span>Bi-directional local folder sync and ZIP backups.</span>
                         </div>
                     </div>
-
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="edit-3" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>Dual Editor Modes</h4>
-                            <p>Rich <b>Block Mode</b> with slash commands (<code>/</code>), task lists, code blocks, tables, and <b>Raw Markdown</b> mode with syntax highlighting.</p>
+                    <div class="help-overview-item">
+                        <div>
+                            <strong>Block &amp; Raw Modes</strong>
+                            <span>Slash commands (<code>/</code>) and raw Markdown.</span>
                         </div>
                     </div>
-
-                    <div class="help-feature-card">
-                        <div class="help-feature-icon">
-                            <i data-lucide="layout-grid" size="18"></i>
-                        </div>
-                        <div class="help-feature-content">
-                            <h4>Workspaces & Multi-Tabs</h4>
-                            <p>Create multiple workspaces, organize folders in the explorer, work across tabs, and backup or restore via ZIP.</p>
+                    <div class="help-overview-item">
+                        <div>
+                            <strong>Live P2P Collab</strong>
+                            <span>Serverless real-time editing via WebRTC &amp; Yjs.</span>
                         </div>
                     </div>
                 </div>
 
-                <!-- Shortcuts Cheat Sheet -->
+                <!-- Shortcuts -->
                 <div class="help-section-title">
-                    <i data-lucide="keyboard" size="14"></i>
                     <span>Keyboard Shortcuts</span>
                 </div>
-                <div class="help-shortcuts-grid">
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Ctrl</kbd> / <kbd>Cmd</kbd> + <kbd>S</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Save & sync note to connected folder</div>
+                <div class="help-shortcuts-list">
+                    <div class="help-shortcut-item">
+                        <span>Save &amp; sync</span>
+                        <span class="help-shortcut-keys"><kbd>Ctrl/Cmd</kbd><kbd>S</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Alt</kbd> + <kbd>N</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Create new note in active folder</div>
+                    <div class="help-shortcut-item">
+                        <span>New note</span>
+                        <span class="help-shortcut-keys"><kbd>Alt</kbd><kbd>N</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Alt</kbd> + <kbd>W</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Close current tab / note</div>
+                    <div class="help-shortcut-item">
+                        <span>Close tab</span>
+                        <span class="help-shortcut-keys"><kbd>Alt</kbd><kbd>W</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>/</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Open slash command menu in Block Editor</div>
+                    <div class="help-shortcut-item">
+                        <span>Block commands</span>
+                        <span class="help-shortcut-keys"><kbd>/</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Toggle Light / Dark theme</div>
+                    <div class="help-shortcut-item">
+                        <span>Toggle theme</span>
+                        <span class="help-shortcut-keys"><kbd>Ctrl/Cmd</kbd><kbd>Shift</kbd><kbd>L</kbd></span>
                     </div>
-                    <div class="help-shortcut-row">
-                        <div class="help-shortcut-keys">
-                            <kbd>?</kbd> or <kbd>F1</kbd> or <kbd>Alt</kbd> + <kbd>H</kbd>
-                        </div>
-                        <div class="help-shortcut-desc">Toggle this Help modal anytime</div>
+                    <div class="help-shortcut-item">
+                        <span>Word wrap (Raw)</span>
+                        <span class="help-shortcut-keys"><kbd>Alt</kbd><kbd>Z</kbd></span>
+                    </div>
+                    <div class="help-shortcut-item">
+                        <span>Indent / Unindent</span>
+                        <span class="help-shortcut-keys"><kbd>Tab</kbd><kbd>Shift+Tab</kbd></span>
+                    </div>
+                    <div class="help-shortcut-item">
+                        <span>Zoom font size</span>
+                        <span class="help-shortcut-keys"><kbd>Ctrl/Cmd</kbd><kbd>Wheel</kbd></span>
                     </div>
                 </div>
             </div>
 
             <div class="help-modal-footer">
                 <div class="help-footer-hint">
-                    <i data-lucide="help-circle" size="13"></i>
-                    <span>Press <kbd>?</kbd> or <kbd>Alt+H</kbd> anytime to toggle this guide</span>
+                    <span>Press <kbd>?</kbd> or <kbd>Esc</kbd> to close</span>
                 </div>
                 <button class="modal-btn primary help-got-it-btn" onclick="hideHelpModal()">
-                    Got it, let's start!
+                    Got it
                 </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Collaboration Modal -->
+    <div id="collabModalOverlay" class="modal-overlay">
+        <div class="modal-container collab-modal-container" role="dialog" aria-modal="true"
+            aria-labelledby="collabModalTitle">
+            <div class="help-modal-header">
+                <div class="help-brand-wrap">
+                    <div class="collab-logo-icon">
+                        <i data-lucide="users" size="20"></i>
+                    </div>
+                    <div>
+                        <h2 id="collabModalTitle" class="help-modal-title">Live <span>Collaboration</span></h2>
+                        <p class="help-modal-subtitle">Direct peer-to-peer editing • Serverless &amp; private</p>
+                    </div>
+                </div>
+                <button class="help-close-btn"
+                    onclick="window.KeepLocalCollabManager && window.KeepLocalCollabManager.closeModal()"
+                    title="Close (Esc)" aria-label="Close Collaboration">
+                    <i data-lucide="x" size="16"></i>
+                </button>
+            </div>
+
+            <div id="collabInsecureBanner" class="collab-insecure-banner hidden">
+                <i data-lucide="alert-triangle" size="16"></i>
+                <div class="collab-insecure-text">
+                    <b>Insecure Context (HTTP IP):</b>
+                    <span>WebRTC encryption &amp; Clipboard APIs require a Secure Context (<code>localhost</code> or
+                        <code>HTTPS</code>).</span>
+                    <div class="collab-insecure-action">
+                        <a id="collabLocalhostLink" href="#" class="collab-insecure-btn">Switch to localhost</a>
+                    </div>
+                </div>
+            </div>
+
+            <div class="collab-modal-tabs">
+                <button id="collabTabHost" class="collab-tab-btn active" onclick="switchCollabTab('host')">
+                    <i data-lucide="radio" size="14"></i> Share (Host)
+                </button>
+                <button id="collabTabJoin" class="collab-tab-btn" onclick="switchCollabTab('join')">
+                    <i data-lucide="link" size="14"></i> Join Park
+                </button>
+            </div>
+
+            <div class="collab-modal-body">
+                <!-- Shared Display Name across Host, Join & Active Session -->
+                <div id="collabIdentityBar" class="collab-identity-bar">
+                    <div class="collab-identity-header">
+                        <label class="collab-label" for="collabUserNameInput">Your Display Name</label>
+                        <span id="collabIdentityHint" class="collab-identity-hint">Shown to collaborators</span>
+                    </div>
+                    <input id="collabUserNameInput" class="modal-input" maxlength="40" spellcheck="false"
+                        placeholder="Enter your name (e.g. Alice)" />
+                </div>
+
+                <!-- Host Section -->
+                <div id="collabHostSection" class="collab-modal-section">
+                    <div class="collab-form-group">
+                        <label class="collab-label">What Do You Want to Share?</label>
+                        <div class="collab-scope-cards">
+                            <label class="collab-scope-card active" id="collabScopeCardNote">
+                                <input type="radio" name="collabScope" id="collabScopeNote" value="note" checked
+                                    onchange="switchCollabScope('note')">
+
+                                <div class="collab-scope-card-content">
+                                    <strong id="collabScopeNoteTitle">Share Active Note</strong>
+                                    <small id="collabScopeNoteDesc">Collaborate on the open document</small>
+                                </div>
+                            </label>
+                            <label class="collab-scope-card" id="collabScopeCardWorkspace">
+                                <input type="radio" name="collabScope" id="collabScopeWorkspace" value="workspace"
+                                    onchange="switchCollabScope('workspace')">
+
+                                <div class="collab-scope-card-content">
+                                    <strong id="collabScopeWorkspaceTitle">Share Entire Workspace</strong>
+                                    <small id="collabScopeWorkspaceDesc">Sync all notes &amp; folders</small>
+                                </div>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Context-Aware Workspace & Note Picker (shown on Welcome screen or when switching target) -->
+                    <div id="collabTargetPicker" class="collab-target-picker hidden">
+                        <div id="collabTargetGrid" class="collab-target-grid">
+                            <div id="collabWorkspaceSelectGroup" class="collab-form-group">
+                                <label class="collab-label" for="collabTargetWorkspace">Workspace</label>
+                                <select id="collabTargetWorkspace" class="modal-input collab-select"></select>
+                            </div>
+                            <div id="collabNoteSelectGroup" class="collab-form-group">
+                                <label class="collab-label" for="collabTargetNote">Note</label>
+                                <select id="collabTargetNote" class="modal-input collab-select"></select>
+                            </div>
+                        </div>
+                        <div id="collabNewWorkspaceNameGroup" class="collab-form-group hidden">
+                            <label class="collab-label" for="collabNewWorkspaceName">New Workspace Name</label>
+                            <input id="collabNewWorkspaceName" class="modal-input" placeholder="Shared Workspace" />
+                        </div>
+                        <div id="collabNewNoteNameGroup" class="collab-form-group hidden">
+                            <label class="collab-label" for="collabNewNoteName">New Note File Name</label>
+                            <input id="collabNewNoteName" class="modal-input" placeholder="Shared_Notes.md" />
+                        </div>
+                        <div id="collabTargetHint" class="collab-target-hint hidden">
+                            <i data-lucide="info" size="13"></i>
+                            <span id="collabTargetHintText"></span>
+                        </div>
+                    </div>
+
+                    <details id="collabHostAdvanced" class="collab-advanced-details">
+                        <summary class="collab-advanced-summary">
+                            <span class="collab-advanced-summary-left">
+                                <span>Park &amp; Security Options</span>
+                            </span>
+
+                            <i data-lucide="chevron-right" size="14" class="collab-advanced-chevron"></i>
+                        </summary>
+                        <div class="collab-advanced-content">
+                            <div class="collab-form-group">
+                                <label class="collab-label" for="collabHostParkId">Park Code</label>
+                                <div class="collab-input-action-row">
+                                    <input id="collabHostParkId" class="modal-input" spellcheck="false"
+                                        placeholder="Park ID..." />
+                                    <button type="button" class="modal-btn secondary" onclick="generateNewParkCode()"
+                                        title="Generate new code">
+                                        <i data-lucide="refresh-cw" size="13"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="collab-form-group">
+                                <label class="collab-label" for="collabHostStrategy">Network Strategy</label>
+                                <select id="collabHostStrategy" class="modal-input collab-select">
+                                    <option value="torrent">BitTorrent Trackers (Decentralized, Recommended)</option>
+                                    <option value="nostr">Nostr Relays (Decentralized)</option>
+                                </select>
+                            </div>
+                            <div class="collab-form-group">
+                                <label class="collab-label" for="collabHostPassword">Park Password (Optional
+                                    E2EE)</label>
+                                <input id="collabHostPassword" type="password" class="modal-input" autocomplete="new-password"
+                                    placeholder="Leave empty for open park" />
+                            </div>
+                        </div>
+                    </details>
+
+                    <div class="collab-modal-actions">
+                        <button type="button" class="modal-btn secondary"
+                            onclick="window.KeepLocalCollabManager.closeModal()">Cancel</button>
+                        <button type="button" class="modal-btn primary" onclick="startHostCollabFromModal()">Start
+                            Sharing</button>
+                    </div>
+                </div>
+
+                <!-- Join Section -->
+                <div id="collabJoinSection" class="collab-modal-section hidden">
+                    <div class="collab-form-group">
+                        <label class="collab-label" for="collabJoinParkId">Park Code or Invite Link</label>
+                        <input id="collabJoinParkId" class="modal-input" spellcheck="false"
+                            placeholder="Enter Park ID or paste link..." />
+                    </div>
+                    <div class="collab-form-group">
+                        <div class="collab-identity-header">
+                            <label class="collab-label" for="collabJoinPassword">Park Password</label>
+                            <span id="collabJoinPasswordHint" class="collab-identity-hint">Optional (if protected)</span>
+                        </div>
+                        <input id="collabJoinPassword" type="password" class="modal-input" autocomplete="off"
+                            placeholder="Enter password if protected..." />
+                    </div>
+                    <details id="collabJoinAdvanced" class="collab-advanced-details">
+                        <summary class="collab-advanced-summary">
+                            <span class="collab-advanced-summary-left">
+                                <span>Network Options</span>
+                            </span>
+                            <i data-lucide="chevron-right" size="14" class="collab-advanced-chevron"></i>
+                        </summary>
+                        <div class="collab-advanced-content">
+                            <div class="collab-form-group">
+                                <label class="collab-label" for="collabJoinStrategy">Network Strategy</label>
+                                <select id="collabJoinStrategy" class="modal-input collab-select">
+                                    <option value="torrent">BitTorrent Trackers</option>
+                                    <option value="nostr">Nostr Relays</option>
+                                </select>
+                            </div>
+                        </div>
+                    </details>
+                    <div class="collab-modal-actions">
+                        <button type="button" class="modal-btn secondary"
+                            onclick="window.KeepLocalCollabManager.closeModal()">Cancel</button>
+                        <button type="button" class="modal-btn primary" onclick="joinCollabFromModal()">Join
+                            Park</button>
+                    </div>
+                </div>
+
+                <!-- Active Session View -->
+                <div id="collabActiveSection" class="collab-modal-section hidden">
+                    <div class="collab-active-indicator">
+                        <span class="collab-active-pulse"></span>
+                        <span>Live Session Active: <b id="collabActiveParkText"></b></span>
+                    </div>
+                    <div class="collab-invite-box">
+                        <label class="collab-label" for="collabShareLinkInput">Shareable Invite Link</label>
+                        <div class="collab-input-action-row">
+                            <input id="collabShareLinkInput" class="modal-input" readonly />
+                            <button id="collabCopyLinkBtn" class="modal-btn primary" onclick="copyCollabInviteLink()">
+                                <i data-lucide="copy" size="13"></i> <span>Copy</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="collab-peers-wrap">
+                        <label class="collab-label">Connected Peers</label>
+                        <div id="collabPeersList" class="collab-peers-list"></div>
+                    </div>
+                    <div class="collab-modal-actions">
+                        <button type="button" class="modal-btn danger" onclick="leaveCollabFromModal()">Stop Sharing /
+                            Leave</button>
+                        <button type="button" class="modal-btn secondary"
+                            onclick="window.KeepLocalCollabManager.closeModal()">Done</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Workspace Info Modal -->
+    <div id="wsInfoModalOverlay" class="modal-overlay" onclick="if (event.target === this) hideWorkspaceInfoModal()">
+        <div class="modal-container ws-info-modal-container" role="dialog" aria-modal="true"
+            aria-labelledby="wsInfoModalTitle">
+            <div class="help-modal-header">
+                <div class="help-brand-wrap">
+                    <div class="collab-logo-icon" id="wsInfoModalIcon">
+                        <i data-lucide="info" size="18"></i>
+                    </div>
+                    <div>
+                        <h2 id="wsInfoModalTitle" class="help-modal-title">Workspace Info</h2>
+                        <p id="wsInfoModalSubtitle" class="help-modal-subtitle">Details &amp; collaboration summary</p>
+                    </div>
+                </div>
+                <button type="button" class="help-close-btn" onclick="hideWorkspaceInfoModal()" title="Close (Esc)"
+                    aria-label="Close Workspace Info">
+                    <i data-lucide="x" size="16"></i>
+                </button>
+            </div>
+            <div id="wsInfoModalBody" class="ws-info-modal-body"></div>
+            <div class="ws-info-modal-footer">
+                <button type="button" id="wsInfoOpenBtn" class="modal-btn secondary hidden">Open Workspace</button>
+                <button type="button" class="modal-btn primary" onclick="hideWorkspaceInfoModal()">Close</button>
             </div>
         </div>
     </div>
 
     <!-- Context Menu -->
     <div id="contextMenu" class="context-menu hidden">
+        <div class="context-menu-item" id="ctxNewFile">
+            <i data-lucide="file-plus" size="13"></i> New File
+        </div>
+        <div class="context-menu-item" id="ctxNewFolder">
+            <i data-lucide="folder-plus" size="13"></i> New Folder
+        </div>
         <div class="context-menu-item" id="ctxRename">
             <i data-lucide="pencil" size="13"></i> Rename
         </div>
@@ -510,6 +881,9 @@
 
     <script src="js/db.js"></script>
     <script src="js/markdown.js"></script>
+    <script src="js/viewer.js"></script>
+    <script src="js/collab-bundle.js"></script>
+    <script src="js/collab.js"></script>
     <script src="js/script.js"></script>
     <script>lucide.createIcons();</script>
 </body>
